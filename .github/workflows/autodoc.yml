@@ -11,20 +11,22 @@ jobs:
     runs-on: ubuntu-latest
 
     permissions:
-      contents: write
+      contents: read
       pull-requests: write
 
     steps:
       - name: Checkout target repository
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.ref }}
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
 
       - name: Checkout AutoDoc source
         uses: actions/checkout@v4
         with:
           repository: emaafe/autodoc
           path: autodoc
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -48,23 +50,24 @@ jobs:
         with:
           name: autodoc-report
           path: reports/output.json
+          io-no-files-found: error
+          overwrite: true
 
       - name: Upload PDF
         uses: actions/upload-artifact@v4
         with:
           name: autodoc-pdf
           path: reports/output.pdf
+          io-no-files-found: error
+          overwrite: true
 
-      - name: Commit documentation
-        if: github.actor != 'github-actions[bot]'
-        run: |
-          git config user.name "AutoDoc Bot"
-          git config user.email "autodoc@bot.com"
-
-          git add docs/
-          git commit -m "AutoDoc: update documentation" || echo "No changes"
-
-          git push
+      - name: Upload HTML
+        uses: actions/upload-artifact@v4
+        with:
+          name: autodoc-html-pr-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
+          path: docs/
+          if-no-files-found: error
+          overwrite: true
 
   blocking-check:
     runs-on: ubuntu-latest
@@ -133,13 +136,7 @@ jobs:
       - name: Check if all PASS
         id: check_pass
         run: |
-          if grep -q '"final_status": "FAIL"' reports/output.json; then
-            echo "all_pass=false" >> $GITHUB_OUTPUT
-          elif grep -q '"final_status": "NEEDS REVIEW"' reports/output.json; then
-            echo "all_pass=false" >> $GITHUB_OUTPUT
-          else
-            echo "all_pass=true" >> $GITHUB_OUTPUT
-          fi
+          python -c 'import json, os; data = json.load(open("reports/output.json", encoding="utf-8")); assert isinstance(data, list), "Invalid AutoDoc report"; all_pass = all(isinstance(entry, dict) and entry.get("final_status") == "PASS" for entry in data); open(os.environ["GITHUB_OUTPUT"], "a").write(f"all_pass={str(all_pass).lower()}\n")'
 
       - name: Auto approve PR
         if: steps.check_pass.outputs.all_pass == 'true'
