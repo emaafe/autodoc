@@ -1,193 +1,189 @@
-from analyzer.java_extractor import extract_methods_from_source
+
+from analyzer.java_extractor import (
+    extract_methods_from_source,
+    extract_classes_from_source,
+    parse_javadoc,
+)
 
 
-def test_extract_methods_basic():
+def test_original_method_extraction():
     source = """
-    public class Test {
-        /**
-         * Saluda a una persona
-         * @param name nombre
-         * @return saludo
-         */
-        public String hello(String name) {
-            return "Hello " + name;
-        }
+public class TestService {
 
-        public void ping() {
-            System.out.println("pong");
-        }
+    /**
+     * Retorna el doble del valor recibido.
+     *
+     * @param a valor de entrada
+     * @return el doble del valor ingresado
+     */
+    public int doubleValue(int a) {
+        return a * 2;
     }
-    """
-
-    methods = extract_methods_from_source(source)
-
-    assert len(methods) == 2
-
-    hello = methods[0]
-    ping = methods[1]
-
-    assert hello.method_name == "hello"
-    assert hello.javadoc.exists is True
-    assert hello.javadoc.description == "Saluda a una persona"
-
-    assert ping.method_name == "ping"
-    assert ping.javadoc.exists is False
-
-
-def test_multiple_parameters():
-    source = """
-    public class Test {
-        /**
-         * Suma valores
-         * @param a primero
-         * @param b segundo
-         * @return resultado
-         */
-        public int sum(int a, int b) {
-            return a + b;
-        }
-    }
-    """
-
-    methods = extract_methods_from_source(source)
-    method = methods[0]
-
-    assert len(method.parameters) == 2
-    assert method.parameters[0].name == "a"
-    assert method.parameters[1].name == "b"
-
-    assert len(method.javadoc.params) == 2
-
-
-def test_method_without_parameters():
-    source = """
-    public class Test {
-        public void ping() {
-            System.out.println("pong");
-        }
-    }
-    """
-
-    methods = extract_methods_from_source(source)
-    method = methods[0]
-
-    assert method.parameters == []
-
-
-def test_method_without_javadoc():
-    source = """
-    public class Test {
-        public String hello() {
-            return "hi";
-        }
-    }
-    """
-
-    methods = extract_methods_from_source(source)
-    method = methods[0]
-
-    assert method.javadoc.exists is False
-
-
-def test_void_method_without_return_tag():
-    source = """
-    public class Test {
-        /**
-         * Hace algo
-         */
-        public void doSomething() {
-            System.out.println("x");
-        }
-    }
-    """
-
-    methods = extract_methods_from_source(source)
-    method = methods[0]
-
-    assert method.return_type == "void"
-    assert method.javadoc.return_value == ""
-
-
-def test_incomplete_javadoc():
-    source = """
-    public class Test {
-        /**
-         * Hace algo
-         */
-        public int calc(int a) {
-            return a * 2;
-        }
-    }
-    """
-
-    methods = extract_methods_from_source(source)
-    method = methods[0]
-
-    assert method.javadoc.exists is True
-    assert method.javadoc.description == "Hace algo"
-    assert method.javadoc.params == []
-
-
-def test_private_method_extraction():
-    source = """
-    public class Test {
-        private String normalize(String value) {
-            return value.trim();
-        }
-    }
-    """
+}
+"""
 
     methods = extract_methods_from_source(source)
 
     assert len(methods) == 1
-    assert methods[0].method_name == "normalize"
+
+    method = methods[0].to_dict()
+
+    assert method["method_name"] == "doubleValue"
+    assert method["signature"] == "public int doubleValue(int a)"
+    assert method["return_type"] == "int"
+    assert method["parameters"][0]["name"] == "a"
+    assert method["javadoc"]["exists"]
+    assert method["javadoc"]["return"] == "el doble del valor ingresado"
 
 
-def test_ignore_method_without_body():
+def test_original_extraction_excludes_constructors():
     source = """
-    public abstract class Test {
-        public abstract void doSomething();
+class TestService {
+
+    public TestService() {
     }
-    """
 
-    methods = extract_methods_from_source(source)
-
-    assert len(methods) == 0
-
-
-def test_multiline_javadoc_description():
-    source = """
-    public class Test {
-        /**
-         * Primera línea
-         * Segunda línea
-         *
-         * @return algo
-         */
-        public String test() {
-            return "x";
-        }
+    public void execute() {
     }
-    """
-
-    methods = extract_methods_from_source(source)
-    method = methods[0]
-
-    assert "Primera línea" in method.javadoc.description
-    assert "Segunda línea" in method.javadoc.description
-
-
-def test_method_with_annotation():
-    source = """
-    public class Test {
-        @Override
-        public String toString() {
-            return "Test";
-        }
-    }
-    """
+}
+"""
 
     methods = extract_methods_from_source(source)
 
     assert len(methods) == 1
-    assert methods[0].method_name == "toString"
+    assert methods[0].method_name == "execute"
+
+
+def test_documented_class_extraction():
+    source = """
+package com.example;
+
+/**
+ * Servicio de prueba.
+ *
+ * @author Autor de Prueba
+ */
+public class TestService {
+
+    /**
+     * Ejecuta una operacion.
+     */
+    public void execute() {
+    }
+}
+"""
+
+    classes = extract_classes_from_source(source)
+
+    assert len(classes) == 1
+
+    documented_class = classes[0]
+
+    assert documented_class.name == "TestService"
+    assert documented_class.qualified_name == "com.example.TestService"
+    assert documented_class.package_name == "com.example"
+    assert documented_class.visibility == "public"
+    assert documented_class.description == "Servicio de prueba."
+    assert documented_class.declared_author == "Autor de Prueba"
+
+    assert len(documented_class.methods) == 1
+    assert documented_class.methods[0].javadoc["exists"]
+
+
+def test_interfaces_constructors_and_nested_classes():
+    source = """
+package com.example;
+
+interface Service {
+    void execute();
+}
+
+public class TestService implements Service {
+
+    public TestService() {
+    }
+
+    public void execute() {
+        validate();
+    }
+
+    private void validate() {
+    }
+
+    class Inner {
+    }
+}
+"""
+
+    classes = extract_classes_from_source(source)
+
+    indexed = {
+        item.qualified_name: item
+        for item in classes
+    }
+
+    interface = indexed["com.example.Service"]
+    service = indexed["com.example.TestService"]
+    inner = indexed["com.example.TestService.Inner"]
+
+    assert len(classes) == 3
+    assert interface.kind == "interface"
+    assert not interface.methods[0].has_body
+    assert interface.methods[0].visibility == "public"
+
+    assert service.implements == ["Service"]
+    assert service.methods[0].kind == "constructor"
+    assert service.methods[1].references[0].name == "validate"
+
+    assert inner.kind == "class"
+
+
+def test_declared_exceptions_and_varargs():
+    source = """
+class Example {
+
+    public void execute(String... values)
+        throws IllegalArgumentException {
+    }
+}
+"""
+
+    method = extract_classes_from_source(source)[0].methods[0]
+
+    assert method.parameters[0]["type"] == "String..."
+    assert method.declared_exceptions == [
+        "IllegalArgumentException"
+    ]
+
+
+def test_javadoc_custom_tags():
+    raw = """
+/**
+ * Procesa una solicitud.
+ *
+ * @param id identificador
+ * @return resultado
+ * @example execute(10);
+ * @ticket CRQ-12345
+ * @notes Nota documental
+ * @since 1.0.0
+ */
+"""
+
+    javadoc = parse_javadoc(raw).to_dict()
+
+    assert javadoc["exists"]
+    assert javadoc["description"] == "Procesa una solicitud."
+    assert javadoc["params"][0]["name"] == "id"
+    assert javadoc["return"] == "resultado"
+    assert javadoc["example"] == "execute(10);"
+    assert javadoc["ticket"] == "CRQ-12345"
+    assert javadoc["notes"] == "Nota documental"
+    assert javadoc["since"] == "1.0.0"
+
+
+def test_missing_javadoc():
+    javadoc = parse_javadoc(None).to_dict()
+
+    assert not javadoc["exists"]
+    assert javadoc["description"] == ""

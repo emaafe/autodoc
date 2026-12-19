@@ -1,0 +1,89 @@
+
+documentation:
+  language: "es"
+
+  formats:
+    pdf: true
+    html: true
+
+  section_order:
+    - cover
+    - index
+    - project_information
+    - technologies
+    - project_structure
+    - dependencies
+    - components
+    - classes
+    - methods
+    - git_history
+
+  sections:
+    cover: true
+    index: true
+    project_information: true
+    technologies: true
+    project_structure: true
+    dependencies: true
+    components: true
+    classes: true
+    methods: true
+    git_history: true
+
+  class_details:
+    description: true
+    package: true
+    visibility: true
+    annotations: true
+    modifiers: true
+    inheritance: true
+    interfaces: true
+    authors: true
+    history: true
+
+  method_details:
+    signature: true
+    visibility: true
+    description: true
+    annotations: true
+    modifiers: true
+    parameters: true
+    return: true
+    exceptions: true
+    method_references: true
+    examples: true
+    requirements: true
+    side_effects: true
+    preconditions: true
+    postconditions: true
+    business_rules: true
+    tickets: true
+    since: true
+    deprecated: true
+    notes: true
+    authors: true
+    purpose: true
+    inputs: true
+    outputs: true
+
+  pdf:
+    page_size: "A4"
+    page_numbers: true
+    headers: true
+    footers: true
+    bookmarks: true
+
+    section_order: []
+    sections: {}
+    class_details: {}
+    method_details: {}
+
+  html:
+    responsive: true
+    sidebar: true
+    search: true
+
+    section_order: []
+    sections: {}
+    class_details: {}
+    method_details: {}
