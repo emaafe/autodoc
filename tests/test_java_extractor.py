@@ -3134,3 +3134,272 @@ def test_java_source_with_only_comments():
 
     assert extract_methods_from_source(source) == []
     assert extract_classes_from_source(source) == []
+
+
+# =========================================================
+# RELACIONES ENTRE INVOCACIONES
+# =========================================================
+
+
+def test_invocation_used_as_argument():
+    source = """
+class Example {
+
+    void execute(CustomerDTO input) {
+        validate(input.getName());
+    }
+}
+"""
+
+    references = get_references(source)
+
+    assert len(references) == 2
+
+    outer, inner = references
+
+    assert outer.name == "validate"
+    assert inner.name == "getName"
+
+    assert outer.argument_types == [""]
+    assert outer.argument_invocation_ids == [
+        inner.invocation_id
+    ]
+
+    assert inner.qualifier_type == "CustomerDTO"
+    assert outer.invocation_id != inner.invocation_id
+
+
+def test_multiple_invocations_used_as_arguments():
+    source = """
+class Example {
+
+    void execute(CustomerDTO input) {
+        validate(input.getName(), input.getEmail());
+    }
+}
+"""
+
+    references = get_references(source)
+
+    assert len(references) == 3
+
+    outer, first, second = references
+
+    assert outer.name == "validate"
+    assert first.name == "getName"
+    assert second.name == "getEmail"
+
+    assert outer.argument_invocation_ids == [
+        first.invocation_id,
+        second.invocation_id,
+    ]
+
+
+def test_mixed_invocation_and_literal_arguments():
+    source = """
+class Example {
+
+    void execute(CustomerDTO input) {
+        validate(10, input.getName(), true);
+    }
+}
+"""
+
+    outer, inner = get_references(source)
+
+    assert outer.argument_types == [
+        "int",
+        "",
+        "boolean",
+    ]
+
+    assert outer.argument_invocation_ids == [
+        "",
+        inner.invocation_id,
+        "",
+    ]
+
+
+def test_nested_invocation_relationships():
+    source = """
+class Example {
+
+    void execute(CustomerDTO input) {
+        validate(normalize(input.getName()));
+    }
+}
+"""
+
+    outer, middle, inner = get_references(source)
+
+    assert outer.name == "validate"
+    assert middle.name == "normalize"
+    assert inner.name == "getName"
+
+    assert outer.argument_invocation_ids == [
+        middle.invocation_id
+    ]
+
+    assert middle.argument_invocation_ids == [
+        inner.invocation_id
+    ]
+
+
+def test_chained_invocation_relationships():
+    source = """
+class Example {
+
+    void execute(Customer customer) {
+        customer.getAddress().getCity().getName();
+    }
+}
+"""
+
+    first, second, third = get_references(source)
+
+    assert first.name == "getAddress"
+    assert second.name == "getCity"
+    assert third.name == "getName"
+
+    assert first.qualifier_invocation_id == ""
+
+    assert second.qualifier_invocation_id == (
+        first.invocation_id
+    )
+
+    assert third.qualifier_invocation_id == (
+        second.invocation_id
+    )
+
+
+def test_repeated_invocations_have_different_ids():
+    source = """
+class Example {
+
+    void execute(CustomerDTO input) {
+        validate(input.getName());
+        validate(input.getName());
+    }
+}
+"""
+
+    references = get_references(source)
+
+    assert len(references) == 4
+
+    invocation_ids = {
+        reference.invocation_id
+        for reference in references
+    }
+
+    assert len(invocation_ids) == 4
+    assert all(invocation_ids)
+
+    assert references[0].argument_invocation_ids == [
+        references[1].invocation_id
+    ]
+
+    assert references[2].argument_invocation_ids == [
+        references[3].invocation_id
+    ]
+
+
+def test_complex_expression_is_not_direct_invocation():
+    source = """
+class Example {
+
+    void execute(CustomerDTO input) {
+        validate(input.getName() + "Example");
+    }
+}
+"""
+
+    outer, inner = get_references(source)
+
+    assert outer.argument_types == [""]
+    assert outer.argument_invocation_ids == [""]
+    assert inner.name == "getName"
+
+
+def test_parenthesized_invocation_argument():
+    source = """
+class Example {
+
+    void execute(CustomerDTO input) {
+        validate((input.getName()));
+    }
+}
+"""
+
+    outer, inner = get_references(source)
+
+    assert outer.argument_invocation_ids == [
+        inner.invocation_id
+    ]
+
+
+def test_cast_argument_preserves_declared_type():
+    source = """
+class Example {
+
+    void execute(CustomerDTO input) {
+        validate((String) input.getName());
+    }
+}
+"""
+
+    outer, inner = get_references(source)
+
+    assert outer.argument_types == ["String"]
+    assert outer.argument_invocation_ids == [""]
+    assert inner.name == "getName"
+
+
+def test_parenthesized_chained_invocation():
+    source = """
+class Example {
+
+    void execute(Customer customer) {
+        (customer.getAddress()).getCity();
+    }
+}
+"""
+
+    first, second = get_references(source)
+
+    assert first.name == "getAddress"
+    assert second.name == "getCity"
+
+    assert second.qualifier_invocation_id == (
+        first.invocation_id
+    )
+
+
+def test_invocation_ids_with_unicode():
+    source = """
+class Example {
+
+    void execute(CustomerDTO input) {
+        String descripción = "Información";
+        validate(input.getName());
+        validate(input.getEmail());
+    }
+}
+"""
+
+    references = get_references(source)
+
+    assert len(references) == 4
+
+    assert len({
+        reference.invocation_id
+        for reference in references
+    }) == 4
+
+    assert references[0].argument_invocation_ids == [
+        references[1].invocation_id
+    ]
+
+    assert references[2].argument_invocation_ids == [
+        references[3].invocation_id
+    ]

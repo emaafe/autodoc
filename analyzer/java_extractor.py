@@ -925,6 +925,31 @@ def _extract_parameter_types(
 # =========================================================
 
 
+def _get_invocation_id(node: Node | None) -> str:
+    if node is None:
+        return ""
+
+    return f"{node.start_byte}:{node.end_byte}"
+
+
+def _get_expression_invocation_id(node: Node | None) -> str:
+    while node is not None:
+        if node.type == "method_invocation":
+            return _get_invocation_id(node)
+
+        if node.type != "parenthesized_expression":
+            return ""
+
+        children = _named_children(node)
+
+        if len(children) != 1:
+            return ""
+
+        node = children[0]
+
+    return ""
+
+
 def _extract_method_references(
     method: Node,
     source: bytes,
@@ -1190,6 +1215,14 @@ def _extract_method_references(
                     )
                     for argument in arguments
                 ],
+                invocation_id=_get_invocation_id(node),
+                argument_invocation_ids=[
+                    _get_expression_invocation_id(argument)
+                    for argument in arguments
+                ],
+                qualifier_invocation_id=(
+                    _get_expression_invocation_id(object_node)
+                ),
             )
         )
 

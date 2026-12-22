@@ -52,38 +52,96 @@ _JAVA_LANG_TYPES = {
 def resolve_project_references(
     packages: list[DocumentedPackage]
 ) -> dict[str, int]:
-
-    classes = [
-        documented_class
-        for package in packages
-        for documented_class in package.classes
-    ]
-
+    classes = [item for package in packages for item in package.classes]
     class_index = _build_class_index(classes)
-
-    statistics = {
-        "total": 0,
-        "resolved": 0,
-        "unresolved": 0,
-    }
-
-    for documented_class in classes:
-        for method in documented_class.methods:
+    method_index = {}
+    for owner in classes:
+        for method in owner.methods:
+            method_index.setdefault(method.id, []).append((owner, method))
+    statistics = {"total": 0, "resolved": 0, "unresolved": 0}
+    for owner in classes:
+        for method in owner.methods:
+            _resolve_method_references(method, owner, class_index, method_index)
             for reference in method.references:
                 statistics["total"] += 1
-
-                _resolve_reference(
-                    reference,
-                    documented_class,
-                    class_index
-                )
-
-                if reference.resolved:
-                    statistics["resolved"] += 1
-                else:
-                    statistics["unresolved"] += 1
-
+                statistics["resolved" if reference.resolved else "unresolved"] += 1
     return statistics
+
+
+# =========================================================
+# RESOLUCION DE INVOCACIONES DEPENDIENTES
+# =========================================================
+
+
+def _resolve_method_references(method, current_class, class_index, method_index):
+    invocation_index = {}
+    duplicated_ids = set()
+    for reference in method.references:
+        reference.target_id = ""
+        reference.resolved = False
+        reference.resolution_reason = ""
+        for position, invocation_id in enumerate(reference.argument_invocation_ids):
+            if invocation_id and position < len(reference.argument_types):
+                reference.argument_types[position] = ""
+        if reference.qualifier_invocation_id:
+            reference.qualifier_type = ""
+            reference.qualifier_kind = "expression"
+        if reference.invocation_id:
+            if reference.invocation_id in invocation_index:
+                duplicated_ids.add(reference.invocation_id)
+            else:
+                invocation_index[reference.invocation_id] = reference
+    for invocation_id in duplicated_ids:
+        invocation_index.pop(invocation_id, None)
+
+    processing = set()
+    processed = set()
+
+    def dependency_type(invocation_id):
+        dependency = invocation_index.get(invocation_id)
+        if dependency is None or id(dependency) in processing:
+            return ""
+        resolve(dependency)
+        return _get_reference_return_type(dependency, class_index, method_index)
+
+    def resolve(reference):
+        key = id(reference)
+        if key in processed or key in processing:
+            return
+        processing.add(key)
+        try:
+            for position, invocation_id in enumerate(reference.argument_invocation_ids):
+                if invocation_id and position < len(reference.argument_types):
+                    inferred = dependency_type(invocation_id)
+                    if inferred:
+                        reference.argument_types[position] = inferred
+            if reference.qualifier_invocation_id:
+                inferred = dependency_type(reference.qualifier_invocation_id)
+                if inferred and inferred not in _PRIMITIVE_TYPES and not inferred.endswith("[]"):
+                    reference.qualifier_type = inferred
+                    reference.qualifier_kind = "instance"
+            _resolve_reference(reference, current_class, class_index)
+        finally:
+            processing.remove(key)
+            processed.add(key)
+
+    for reference in method.references:
+        resolve(reference)
+
+
+def _get_reference_return_type(reference, class_index, method_index):
+    if not reference.resolved or not reference.target_id:
+        return ""
+    candidates = method_index.get(reference.target_id, [])
+    if len(candidates) != 1:
+        return ""
+    declaring_class, target_method = candidates[0]
+    return_type = target_method.return_type.strip()
+    if not return_type or return_type == "void":
+        return ""
+    if any(symbol in return_type for symbol in ("<", ">", "?", "&")):
+        return ""
+    return _qualify_type(return_type, declaring_class, class_index)
 
 
 # =========================================================

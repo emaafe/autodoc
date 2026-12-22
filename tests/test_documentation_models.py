@@ -275,3 +275,83 @@ def test_resolved_reference_preserves_type_information():
     assert reference.qualifier_type == "CustomerService"
     assert reference.qualifier_kind == "instance"
     assert reference.argument_types == ["Long"]
+
+
+# =========================================================
+# RELACIONES ENTRE INVOCACIONES
+# =========================================================
+
+
+def test_invocation_relationship_defaults():
+    reference = MethodReference(name="validate")
+
+    assert reference.invocation_id == ""
+    assert reference.argument_invocation_ids == []
+    assert reference.qualifier_invocation_id == ""
+
+
+def test_invocation_relationship_information():
+    reference = MethodReference(
+        name="validate",
+        invocation_id="100:150",
+        argument_count=2,
+        argument_types=["", "String"],
+        argument_invocation_ids=["110:125", ""],
+        qualifier_invocation_id="80:99"
+    )
+
+    assert reference.invocation_id == "100:150"
+    assert reference.argument_invocation_ids == ["110:125", ""]
+    assert reference.qualifier_invocation_id == "80:99"
+
+
+def test_invocation_relationship_independent_defaults():
+    first = MethodReference(name="first")
+    second = MethodReference(name="second")
+
+    first.argument_invocation_ids.append("100:120")
+
+    assert second.argument_invocation_ids == []
+
+
+def test_invocation_relationship_serialization():
+    documented_class = create_class()
+
+    documented_class.methods.append(
+        DocumentedMethod(
+            id="method-execute",
+            name="execute",
+            signature="void execute()",
+            references=[
+                MethodReference(
+                    name="validate",
+                    invocation_id="100:150",
+                    argument_count=1,
+                    argument_types=[""],
+                    argument_invocation_ids=["110:140"],
+                    qualifier_invocation_id="80:99"
+                )
+            ]
+        )
+    )
+
+    documentation = ProjectDocumentation(
+        metadata=ProjectMetadata(name="Test Project"),
+        packages=[
+            DocumentedPackage(
+                name="com.example",
+                classes=[documented_class]
+            )
+        ]
+    )
+
+    data = documentation.to_dict()
+
+    reference = (
+        data["packages"][0]["classes"][0]
+        ["methods"][0]["references"][0]
+    )
+
+    assert reference["invocation_id"] == "100:150"
+    assert reference["argument_invocation_ids"] == ["110:140"]
+    assert reference["qualifier_invocation_id"] == "80:99"

@@ -51,6 +51,9 @@ class MethodReference:
     resolution_reason: str = ""
     qualifier_type: str = ""
     qualifier_kind: str = ""
+    invocation_id: str = ""
+    argument_invocation_ids: list[str] = field(default_factory=list)
+    qualifier_invocation_id: str = ""
 
 
 @dataclass

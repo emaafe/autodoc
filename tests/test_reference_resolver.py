@@ -1678,6 +1678,7 @@ class Example {
     assert reference.target_id == ""
 
 
+
 def test_chained_invocation():
     source = """
 class Customer {
@@ -1711,11 +1712,22 @@ class Controller {
     ).references
 
     assert statistics["total"] == 2
-    assert statistics["resolved"] == 1
-    assert statistics["unresolved"] == 1
+    assert statistics["resolved"] == 2
+    assert statistics["unresolved"] == 0
 
     assert references[0].resolved
-    assert not references[1].resolved
+    assert references[1].resolved
+
+    assert references[0].target_id == get_method(
+        classes, "Service", "find"
+    ).id
+
+    assert references[1].target_id == get_method(
+        classes, "Customer", "getName"
+    ).id
+
+    assert references[1].qualifier_type == "Customer"
+
 
 
 def test_unknown_object_does_not_resolve_local_method():
@@ -1899,3 +1911,1013 @@ public class CustomerController {
         controller_deactivate.references[0].target_id
         == service_deactivate.id
     )
+
+
+# =========================================================
+# PROPAGACION DE TIPOS DE RETORNO
+# =========================================================
+
+
+def test_return_type_used_as_argument():
+    source = """
+class Example {
+
+    void execute() {
+        validate(getName());
+    }
+
+    String getName() {
+        return "";
+    }
+
+    void validate(String value) {}
+}
+"""
+
+    classes, statistics = resolve_source(source)
+
+    references = get_method(
+        classes, "Example", "execute"
+    ).references
+
+    assert statistics["total"] == 2
+    assert statistics["resolved"] == 2
+
+    assert references[0].argument_types == [
+        "java.lang.String"
+    ]
+
+    assert references[0].target_id.endswith(
+        "validate(String)"
+    )
+
+    assert references[1].target_id.endswith(
+        "getName()"
+    )
+
+
+def test_return_type_selects_correct_overload():
+    source = """
+class Example {
+
+    void execute() {
+        validate(getName());
+    }
+
+    String getName() {
+        return "";
+    }
+
+    void validate(String value) {}
+
+    void validate(Long value) {}
+}
+"""
+
+    classes, statistics = resolve_source(source)
+
+    reference = get_method(
+        classes, "Example", "execute"
+    ).references[0]
+
+    assert statistics["resolved"] == 2
+    assert reference.target_id.endswith("validate(String)")
+
+
+def test_primitive_return_type_propagation():
+    source = """
+class Example {
+
+    void execute() {
+        validate(getCount());
+    }
+
+    int getCount() {
+        return 10;
+    }
+
+    void validate(int value) {}
+
+    void validate(long value) {}
+}
+"""
+
+    classes, statistics = resolve_source(source)
+
+    reference = get_method(
+        classes, "Example", "execute"
+    ).references[0]
+
+    assert statistics["resolved"] == 2
+    assert reference.argument_types == ["int"]
+    assert reference.target_id.endswith("validate(int)")
+
+
+def test_array_return_type_propagation():
+    source = """
+class Example {
+
+    void execute() {
+        validate(getValues());
+    }
+
+    String[] getValues() {
+        return null;
+    }
+
+    void validate(String[] values) {}
+
+    void validate(String value) {}
+}
+"""
+
+    classes, statistics = resolve_source(source)
+
+    reference = get_method(
+        classes, "Example", "execute"
+    ).references[0]
+
+    assert statistics["resolved"] == 2
+
+    assert reference.argument_types == [
+        "java.lang.String[]"
+    ]
+
+    assert reference.target_id.endswith(
+        "validate(String[])"
+    )
+
+
+def test_multiple_return_types_used_as_arguments():
+    source = """
+class Example {
+
+    void execute() {
+        validate(getName(), getCount());
+    }
+
+    String getName() {
+        return "";
+    }
+
+    int getCount() {
+        return 10;
+    }
+
+    void validate(String name, int count) {}
+}
+"""
+
+    classes, statistics = resolve_source(source)
+
+    reference = get_method(
+        classes, "Example", "execute"
+    ).references[0]
+
+    assert statistics["total"] == 3
+    assert statistics["resolved"] == 3
+
+    assert reference.argument_types == [
+        "java.lang.String",
+        "int",
+    ]
+
+    assert reference.target_id.endswith(
+        "validate(String,int)"
+    )
+
+
+def test_nested_return_type_propagation():
+    source = """
+class Example {
+
+    void execute() {
+        validate(normalize(getName()));
+    }
+
+    String getName() {
+        return "";
+    }
+
+    String normalize(String value) {
+        return value;
+    }
+
+    void validate(String value) {}
+}
+"""
+
+    classes, statistics = resolve_source(source)
+
+    references = get_method(
+        classes, "Example", "execute"
+    ).references
+
+    assert statistics["total"] == 3
+    assert statistics["resolved"] == 3
+
+    assert references[0].target_id.endswith(
+        "validate(String)"
+    )
+
+    assert references[1].target_id.endswith(
+        "normalize(String)"
+    )
+
+    assert references[2].target_id.endswith(
+        "getName()"
+    )
+
+
+def test_multiple_chained_invocations():
+    source = """
+class City {
+
+    String getName() {
+        return "";
+    }
+}
+
+class Address {
+
+    City getCity() {
+        return null;
+    }
+}
+
+class Customer {
+
+    Address getAddress() {
+        return null;
+    }
+}
+
+class Example {
+
+    void execute(Customer customer) {
+        customer.getAddress().getCity().getName();
+    }
+}
+"""
+
+    classes, statistics = resolve_source(source)
+
+    references = get_method(
+        classes, "Example", "execute"
+    ).references
+
+    assert statistics["total"] == 3
+    assert statistics["resolved"] == 3
+
+    assert references[0].target_id == get_method(
+        classes, "Customer", "getAddress"
+    ).id
+
+    assert references[1].target_id == get_method(
+        classes, "Address", "getCity"
+    ).id
+
+    assert references[2].target_id == get_method(
+        classes, "City", "getName"
+    ).id
+
+
+def test_chained_invocation_used_as_argument():
+    source = """
+class Customer {
+
+    String getName() {
+        return "";
+    }
+}
+
+class Service {
+
+    Customer find(Long id) {
+        return null;
+    }
+}
+
+class Example {
+
+    void execute(Service service, Long id) {
+        validate(service.find(id).getName());
+    }
+
+    void validate(String value) {}
+}
+"""
+
+    classes, statistics = resolve_source(source)
+
+    references = get_method(
+        classes, "Example", "execute"
+    ).references
+
+    assert statistics["total"] == 3
+    assert statistics["resolved"] == 3
+
+    assert references[0].target_id.endswith(
+        "validate(String)"
+    )
+
+    assert references[0].argument_types == [
+        "java.lang.String"
+    ]
+
+
+def test_interface_return_type_propagation():
+    source = """
+interface Service {
+
+    String getName();
+}
+
+class Example {
+
+    void execute(Service service) {
+        validate(service.getName());
+    }
+
+    void validate(String value) {}
+}
+"""
+
+    classes, statistics = resolve_source(source)
+
+    reference = get_method(
+        classes, "Example", "execute"
+    ).references[0]
+
+    assert statistics["resolved"] == 2
+    assert reference.target_id.endswith("validate(String)")
+
+
+def test_inherited_return_type_propagation():
+    source = """
+class Parent {
+
+    protected String getName() {
+        return "";
+    }
+}
+
+class Example extends Parent {
+
+    void execute() {
+        validate(super.getName());
+    }
+
+    void validate(String value) {}
+}
+"""
+
+    classes, statistics = resolve_source(source)
+
+    reference = get_method(
+        classes, "Example", "execute"
+    ).references[0]
+
+    assert statistics["resolved"] == 2
+    assert reference.target_id.endswith("validate(String)")
+
+
+def test_return_type_uses_declaring_class_imports():
+    sources = {
+        "FirstCustomer.java": """
+package first;
+
+public class Customer {}
+""",
+        "SecondCustomer.java": """
+package second;
+
+public class Customer {}
+""",
+        "Service.java": """
+package service;
+
+import first.Customer;
+
+public class Service {
+
+    public Customer find() {
+        return null;
+    }
+}
+""",
+        "Controller.java": """
+package client;
+
+import second.Customer;
+import service.Service;
+
+class Controller {
+
+    void execute(Service service) {
+        save(service.find());
+    }
+
+    void save(first.Customer customer) {}
+
+    void save(Customer customer) {}
+}
+""",
+    }
+
+    classes, statistics = resolve_sources(sources)
+
+    reference = get_method(
+        classes, "client.Controller", "execute"
+    ).references[0]
+
+    assert statistics["resolved"] == 2
+    assert reference.argument_types == ["first.Customer"]
+
+    assert reference.target_id.endswith(
+        "save(first.Customer)"
+    )
+
+
+def test_chained_return_type_uses_declaring_class_imports():
+    sources = {
+        "FirstCustomer.java": """
+package first;
+
+public class Customer {
+
+    public String getName() {
+        return "";
+    }
+}
+""",
+        "SecondCustomer.java": """
+package second;
+
+public class Customer {
+
+    public String getName() {
+        return "";
+    }
+}
+""",
+        "Service.java": """
+package service;
+
+import first.Customer;
+
+public class Service {
+
+    public Customer find() {
+        return null;
+    }
+}
+""",
+        "Controller.java": """
+package client;
+
+import second.Customer;
+import service.Service;
+
+class Controller {
+
+    void execute(Service service) {
+        service.find().getName();
+    }
+}
+""",
+    }
+
+    classes, statistics = resolve_sources(sources)
+
+    references = get_method(
+        classes, "client.Controller", "execute"
+    ).references
+
+    assert statistics["resolved"] == 2
+
+    assert references[1].target_id == get_method(
+        classes, "first.Customer", "getName"
+    ).id
+
+    assert references[1].qualifier_type == "first.Customer"
+
+
+def test_external_return_type_remains_unknown():
+    source = """
+class Example {
+
+    void execute(ExternalService service) {
+        validate(service.getName());
+    }
+
+    void validate(String value) {}
+}
+"""
+
+    classes, statistics = resolve_source(source)
+
+    references = get_method(
+        classes, "Example", "execute"
+    ).references
+
+    assert statistics["total"] == 2
+    assert statistics["resolved"] == 0
+
+    assert references[0].argument_types == [""]
+    assert not references[0].resolved
+    assert not references[1].resolved
+
+
+def test_ambiguous_return_type_remains_unknown():
+    source = """
+class Example {
+
+    void execute() {
+        validate(find(null));
+    }
+
+    String find(String value) {
+        return "";
+    }
+
+    Long find(Long value) {
+        return null;
+    }
+
+    void validate(String value) {}
+}
+"""
+
+    classes, statistics = resolve_source(source)
+
+    references = get_method(
+        classes, "Example", "execute"
+    ).references
+
+    assert statistics["resolved"] == 0
+    assert references[0].argument_types == [""]
+    assert not references[0].resolved
+
+
+def test_incompatible_propagated_return_type():
+    source = """
+class Example {
+
+    void execute() {
+        validate(getCount());
+    }
+
+    int getCount() {
+        return 10;
+    }
+
+    void validate(String value) {}
+}
+"""
+
+    classes, statistics = resolve_source(source)
+
+    references = get_method(
+        classes, "Example", "execute"
+    ).references
+
+    assert statistics["total"] == 2
+    assert statistics["resolved"] == 1
+
+    assert references[0].argument_types == ["int"]
+    assert not references[0].resolved
+    assert references[1].resolved
+
+
+def test_generic_return_type_remains_unknown():
+    source = """
+class Service<T> {
+
+    T find() {
+        return null;
+    }
+}
+
+class Example {
+
+    void execute(Service<String> service) {
+        validate(service.find());
+    }
+
+    void validate(String value) {}
+}
+"""
+
+    classes, statistics = resolve_source(source)
+
+    references = get_method(
+        classes, "Example", "execute"
+    ).references
+
+    assert statistics["resolved"] == 1
+    assert references[0].argument_types == [""]
+    assert not references[0].resolved
+    assert references[1].resolved
+
+
+def test_parameterized_return_type_remains_unknown():
+    source = """
+class Example {
+
+    void execute() {
+        validate(getValues());
+    }
+
+    java.util.List<String> getValues() {
+        return null;
+    }
+
+    void validate(java.util.List<String> values) {}
+}
+"""
+
+    classes, statistics = resolve_source(source)
+
+    references = get_method(
+        classes, "Example", "execute"
+    ).references
+
+    assert statistics["resolved"] == 1
+    assert references[0].argument_types == [""]
+    assert not references[0].resolved
+
+
+def test_void_return_type_is_not_propagated():
+    source = """
+class Example {
+
+    void execute() {
+        validate(process());
+    }
+
+    void process() {}
+
+    void validate(String value) {}
+}
+"""
+
+    classes, statistics = resolve_source(source)
+
+    references = get_method(
+        classes, "Example", "execute"
+    ).references
+
+    assert statistics["resolved"] == 1
+    assert references[0].argument_types == [""]
+    assert not references[0].resolved
+    assert references[1].resolved
+
+
+def test_chain_stops_at_external_method():
+    source = """
+class Customer {
+
+    String getName() {
+        return "";
+    }
+}
+
+class Example {
+
+    void execute(Customer customer) {
+        customer.getName().trim().isEmpty();
+    }
+}
+"""
+
+    classes, statistics = resolve_source(source)
+
+    references = get_method(
+        classes, "Example", "execute"
+    ).references
+
+    assert statistics["total"] == 3
+    assert statistics["resolved"] == 1
+
+    assert references[0].resolved
+    assert not references[1].resolved
+    assert not references[2].resolved
+
+
+def test_complex_argument_expression_remains_unknown():
+    source = """
+class Example {
+
+    void execute() {
+        validate(getName() + "Example");
+    }
+
+    String getName() {
+        return "";
+    }
+
+    void validate(String value) {}
+}
+"""
+
+    classes, statistics = resolve_source(source)
+
+    references = get_method(
+        classes, "Example", "execute"
+    ).references
+
+    assert statistics["resolved"] == 1
+    assert references[0].argument_types == [""]
+    assert not references[0].resolved
+    assert references[1].resolved
+
+
+def test_var_return_type_inference_remains_unsupported():
+    source = """
+class Customer {
+
+    String getName() {
+        return "";
+    }
+}
+
+class Example {
+
+    void execute() {
+        var customer = find();
+        customer.getName();
+    }
+
+    Customer find() {
+        return null;
+    }
+}
+"""
+
+    classes, statistics = resolve_source(source)
+
+    references = get_method(
+        classes, "Example", "execute"
+    ).references
+
+    assert statistics["resolved"] == 1
+    assert references[0].resolved
+    assert not references[1].resolved
+
+
+def test_nested_resolution_is_repeatable():
+    source = """
+class Example {
+
+    void execute() {
+        validate(getName());
+    }
+
+    String getName() {
+        return "";
+    }
+
+    void validate(String value) {}
+}
+"""
+
+    classes = extract_classes_from_source(source)
+    packages = group_classes_by_package(classes)
+
+    first = resolve_project_references(packages)
+    second = resolve_project_references(packages)
+
+    assert first == second
+
+    assert second == {
+        "total": 2,
+        "resolved": 2,
+        "unresolved": 0,
+    }
+
+
+def test_nested_resolution_does_not_preserve_stale_types():
+    source = """
+class Example {
+
+    void execute() {
+        validate(getName());
+    }
+
+    String getName() {
+        return "";
+    }
+
+    void validate(String value) {}
+}
+"""
+
+    classes = extract_classes_from_source(source)
+    packages = group_classes_by_package(classes)
+
+    first = resolve_project_references(packages)
+
+    assert first["resolved"] == 2
+
+    documented_class = get_class(classes, "Example")
+
+    documented_class.methods = [
+        method
+        for method in documented_class.methods
+        if method.name != "getName"
+    ]
+
+    second = resolve_project_references(packages)
+
+    references = get_method(
+        classes, "Example", "execute"
+    ).references
+
+    assert second["resolved"] == 0
+    assert references[0].argument_types == [""]
+    assert references[0].target_id == ""
+
+
+def test_chained_resolution_does_not_preserve_stale_types():
+    source = """
+class Customer {
+
+    String getName() {
+        return "";
+    }
+}
+
+class Service {
+
+    Customer find() {
+        return null;
+    }
+}
+
+class Example {
+
+    void execute(Service service) {
+        service.find().getName();
+    }
+}
+"""
+
+    classes = extract_classes_from_source(source)
+    packages = group_classes_by_package(classes)
+
+    first = resolve_project_references(packages)
+
+    assert first["resolved"] == 2
+
+    service = get_class(classes, "Service")
+    service.methods = []
+
+    second = resolve_project_references(packages)
+
+    references = get_method(
+        classes, "Example", "execute"
+    ).references
+
+    assert second["resolved"] == 0
+    assert references[1].qualifier_type == ""
+    assert references[1].qualifier_kind == "expression"
+    assert references[1].target_id == ""
+
+
+def test_parenthesized_return_type_propagation():
+    source = """
+class Example {
+
+    void execute() {
+        validate((getName()));
+    }
+
+    String getName() {
+        return "";
+    }
+
+    void validate(String value) {}
+}
+"""
+
+    classes, statistics = resolve_source(source)
+
+    reference = get_method(
+        classes, "Example", "execute"
+    ).references[0]
+
+    assert statistics["resolved"] == 2
+    assert reference.target_id.endswith("validate(String)")
+
+
+def test_cast_argument_does_not_use_original_return_type():
+    source = """
+class Example {
+
+    void execute() {
+        validate((String) getValue());
+    }
+
+    Object getValue() {
+        return null;
+    }
+
+    void validate(String value) {}
+
+    void validate(Object value) {}
+}
+"""
+
+    classes, statistics = resolve_source(source)
+
+    reference = get_method(
+        classes, "Example", "execute"
+    ).references[0]
+
+    assert statistics["resolved"] == 2
+    assert reference.argument_types == ["String"]
+    assert reference.target_id.endswith("validate(String)")
+
+
+# =========================================================
+# CASO REAL - CUSTOMER VALIDATOR
+# =========================================================
+
+
+def test_customer_validator_nested_getters():
+    sources = {
+        "CustomerDTO.java": """
+package com.example.dto;
+
+public class CustomerDTO {
+
+    private String name;
+    private String email;
+
+    public String getName() {
+        return name;
+    }
+
+    public String getEmail() {
+        return email;
+    }
+}
+""",
+        "CustomerValidator.java": """
+package com.example.util;
+
+public final class CustomerValidator {
+
+    public static void requireText(String value) {}
+}
+""",
+        "CustomerServiceImpl.java": """
+package com.example.service;
+
+import com.example.dto.CustomerDTO;
+import com.example.util.CustomerValidator;
+
+public class CustomerServiceImpl {
+
+    public void create(CustomerDTO input) {
+        CustomerValidator.requireText(input.getName());
+        CustomerValidator.requireText(input.getEmail());
+    }
+}
+""",
+    }
+
+    classes, statistics = resolve_sources(sources)
+
+    references = get_method(
+        classes,
+        "com.example.service.CustomerServiceImpl",
+        "create"
+    ).references
+
+    validator = get_method(
+        classes,
+        "com.example.util.CustomerValidator",
+        "requireText"
+    )
+
+    assert statistics == {
+        "total": 4,
+        "resolved": 4,
+        "unresolved": 0,
+    }
+
+    assert references[0].target_id == validator.id
+    assert references[2].target_id == validator.id
+
+    assert references[0].argument_types == [
+        "java.lang.String"
+    ]
+
+    assert references[2].argument_types == [
+        "java.lang.String"
+    ]
+
+    assert references[1].target_id.endswith("getName()")
+    assert references[3].target_id.endswith("getEmail()")
