@@ -1,4 +1,3 @@
-
 from __future__ import annotations
 
 import os
@@ -41,6 +40,21 @@ _TEST_SOURCE_DIRECTORIES = {
 
 def _get_autodoc_base_path() -> Path:
     return Path(__file__).resolve().parent.parent
+
+
+def is_java_source_file(path: str | Path) -> bool:
+    normalized = Path(str(path).replace("\\", "/"))
+
+    if normalized.suffix != JAVA_EXTENSION:
+        return False
+
+    directories = normalized.parts[:-1]
+
+    return not any(
+        directory in _EXCLUDED_DIRECTORIES
+        or directory in _TEST_SOURCE_DIRECTORIES
+        for directory in directories
+    )
 
 
 def _is_excluded_directory(
@@ -104,7 +118,7 @@ def find_java_files(
         for filename in sorted(files):
             file_path = current_path / filename
 
-            if file_path.suffix != JAVA_EXTENSION:
+            if not is_java_source_file(file_path.relative_to(root)):
                 continue
 
             if file_path.is_symlink():

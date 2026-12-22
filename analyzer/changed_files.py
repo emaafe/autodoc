@@ -2,16 +2,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any
-import os
+
 import requests
 
 from analyzer.config import (
     ALLOWED_CHANGE_STATUSES,
     GITHUB_API_URL,
-    JAVA_EXTENSION,
-    PRODUCTIVE_SOURCE_PREFIX,
-    TEST_SOURCE_PREFIX,
 )
+from analyzer.project_extractor import is_java_source_file
 from analyzer.utils import getenv_required
 
 
@@ -22,17 +20,7 @@ class ChangedFile:
 
 
 def is_productive_java_file(path: str) -> bool:
-    """
-    Returns True only for Java source files under src/main/java
-    and excludes test sources.
-    """
-    normalized = path.strip()
-
-    return (
-        normalized.endswith(JAVA_EXTENSION)
-        and normalized.startswith(PRODUCTIVE_SOURCE_PREFIX)
-        and not normalized.startswith(TEST_SOURCE_PREFIX)
-    )
+    return is_java_source_file(path.strip())
 
 
 def is_supported_change_status(status: str) -> bool:
@@ -42,8 +30,8 @@ def is_supported_change_status(status: str) -> bool:
 def filter_analyzable_files(files: list[ChangedFile]) -> list[str]:
     """
     Applies project rules:
-    - only .java
-    - only productive code
+    - only supported Java source files
+    - excludes test and generated source directories
     - only added/modified/renamed
     """
     result: list[str] = []
@@ -80,7 +68,7 @@ def fetch_changed_files_from_github() -> list[ChangedFile]:
     repo = getenv_required("GITHUB_REPOSITORY")
     pr_number = getenv_required("PR_NUMBER")
 
-    url = _build_pull_request_files_url(repo=repo, pr_number=pr_number)
+    url = _build_pull_request_files_url(repo, pr_number)
 
     headers = {
         "Accept": "application/vnd.github+json",
@@ -99,9 +87,11 @@ def fetch_changed_files_from_github() -> list[ChangedFile]:
             params={"page": page, "per_page": per_page},
             timeout=30,
         )
+
         response.raise_for_status()
 
         payload: list[dict[str, Any]] = response.json()
+
         if not payload:
             break
 
@@ -112,7 +102,9 @@ def fetch_changed_files_from_github() -> list[ChangedFile]:
             if not filename or not status:
                 continue
 
-            all_files.append(ChangedFile(filename=filename, status=status))
+            all_files.append(
+                ChangedFile(filename=filename, status=status)
+            )
 
         if len(payload) < per_page:
             break
@@ -129,5 +121,6 @@ def get_analyzable_files() -> list[str]:
 
 if __name__ == "__main__":
     files = get_analyzable_files()
+
     for file in files:
         print(file)

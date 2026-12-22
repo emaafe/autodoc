@@ -1,4 +1,3 @@
-
 name: AutoDoc Documentation
 
 on:
@@ -55,7 +54,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: autodoc-report
-          path: reports/output.json
+          path: |
+            reports/output.json
+            reports/execution.json
           if-no-files-found: error
           overwrite: true
 
@@ -163,7 +164,7 @@ jobs:
       - name: Check if all PASS
         id: check_pass
         run: |
-          python -c 'import json, os; data = json.load(open("reports/output.json", encoding="utf-8")); assert isinstance(data, list), "Invalid AutoDoc report"; all_pass = all(isinstance(entry, dict) and entry.get("final_status") == "PASS" for entry in data); open(os.environ["GITHUB_OUTPUT"], "a").write(f"all_pass={str(all_pass).lower()}\n")'
+          python -c 'import json, os; data = json.load(open("reports/output.json", encoding="utf-8")); assert isinstance(data, list), "Invalid AutoDoc report"; all_pass = bool(data) and all(isinstance(entry, dict) and entry.get("final_status") == "PASS" for entry in data); open(os.environ["GITHUB_OUTPUT"], "a").write(f"all_pass={str(all_pass).lower()}\n")'
 
       - name: Auto approve PR
         if: steps.check_pass.outputs.all_pass == 'true'

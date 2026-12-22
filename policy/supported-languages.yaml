@@ -1,0 +1,4 @@
+supported_languages:
+  java:
+    extensions:
+      - ".java"
