@@ -1,4 +1,5 @@
 
+from collections import Counter
 from html.parser import HTMLParser
 
 from analyzer.documentation_builder import (
@@ -192,3 +193,197 @@ def test_html_disabled(tmp_path):
 
     assert result is None
     assert not path.exists()
+
+
+# =========================================================
+# REFERENCIAS ENTRE CLASES
+# =========================================================
+
+
+def create_reference_documentation(tmp_path):
+    service_path = tmp_path / "CustomerService.java"
+
+    service_path.write_text(
+        """
+package com.example.service;
+
+/**
+ * Servicio de clientes.
+ */
+public interface CustomerService {
+
+    /**
+     * Busca un cliente.
+     *
+     * @param id identificador
+     * @return nombre del cliente
+     */
+    String find(Long id);
+}
+""",
+        encoding="utf-8"
+    )
+
+    controller_path = tmp_path / "CustomerController.java"
+
+    controller_path.write_text(
+        """
+package com.example.controller;
+
+import com.example.service.CustomerService;
+
+/**
+ * Controlador de clientes.
+ */
+public class CustomerController {
+
+    private CustomerService service;
+
+    /**
+     * Delega la busqueda al servicio.
+     *
+     * @param id identificador
+     * @return nombre del cliente
+     */
+    public String find(Long id) {
+        return service.find(id);
+    }
+}
+""",
+        encoding="utf-8"
+    )
+
+    return build_project_documentation(tmp_path)
+
+
+def get_reference(documentation):
+    controller = next(
+        item
+        for package in documentation.packages
+        for item in package.classes
+        if item.name == "CustomerController"
+    )
+
+    return controller.methods[0].references[0]
+
+
+def parse_html(path):
+    parser = DocumentationHTMLParser()
+
+    parser.feed(
+        path.read_text(encoding="utf-8")
+    )
+
+    return parser
+
+
+def test_html_cross_class_reference(tmp_path):
+    documentation = create_reference_documentation(tmp_path)
+
+    reference = get_reference(documentation)
+
+    assert reference.resolved
+    assert reference.target_id
+
+    output = generate_html(
+        documentation,
+        output_path=tmp_path / "references.html"
+    )
+
+    content = output.read_text(encoding="utf-8")
+
+    assert "CustomerController" in content
+    assert "CustomerService" in content
+
+    parser = parse_html(output)
+
+    assert len(parser.ids) == len(set(parser.ids))
+    assert set(parser.links).issubset(set(parser.ids))
+
+
+def test_html_resolved_reference_adds_internal_link(tmp_path):
+    documentation = create_reference_documentation(tmp_path)
+
+    reference = get_reference(documentation)
+
+    assert reference.resolved
+
+    resolved_output = generate_html(
+        documentation,
+        output_path=tmp_path / "resolved.html"
+    )
+
+    resolved_parser = parse_html(resolved_output)
+
+    reference.resolved = False
+    reference.target_id = ""
+
+    unresolved_output = generate_html(
+        documentation,
+        output_path=tmp_path / "unresolved.html"
+    )
+
+    unresolved_parser = parse_html(unresolved_output)
+
+    resolved_links = Counter(resolved_parser.links)
+    unresolved_links = Counter(unresolved_parser.links)
+
+    additional_links = resolved_links - unresolved_links
+
+    assert sum(additional_links.values()) == 1
+
+    assert set(additional_links).issubset(
+        set(resolved_parser.ids)
+    )
+
+
+def test_html_unresolved_reference_has_no_internal_link(tmp_path):
+    documentation = create_reference_documentation(tmp_path)
+
+    reference = get_reference(documentation)
+
+    reference.resolved = False
+    reference.target_id = ""
+
+    unresolved_output = generate_html(
+        documentation,
+        output_path=tmp_path / "unresolved.html"
+    )
+
+    unresolved_parser = parse_html(unresolved_output)
+
+    controller = next(
+        item
+        for package in documentation.packages
+        for item in package.classes
+        if item.name == "CustomerController"
+    )
+
+    controller.methods[0].references.clear()
+
+    no_reference_output = generate_html(
+        documentation,
+        output_path=tmp_path / "no-reference.html"
+    )
+
+    no_reference_parser = parse_html(no_reference_output)
+
+    assert Counter(unresolved_parser.links) == Counter(
+        no_reference_parser.links
+    )
+
+
+def test_html_cross_class_reference_targets_exist(tmp_path):
+    documentation = create_reference_documentation(tmp_path)
+
+    output = generate_html(
+        documentation,
+        output_path=tmp_path / "index.html"
+    )
+
+    parser = parse_html(output)
+
+    assert parser.links
+
+    for target in parser.links:
+        assert target in parser.ids

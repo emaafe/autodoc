@@ -1,4 +1,3 @@
-
 from __future__ import annotations
 
 from dataclasses import dataclass, field, asdict
@@ -41,7 +40,6 @@ class Technology:
     inferred: bool = False
 
 
-
 @dataclass
 class MethodReference:
     name: str
@@ -51,6 +49,8 @@ class MethodReference:
     argument_count: int | None = None
     argument_types: list[str] = field(default_factory=list)
     resolution_reason: str = ""
+    qualifier_type: str = ""
+    qualifier_kind: str = ""
 
 
 @dataclass
@@ -91,6 +91,9 @@ class DocumentedClass:
     implements: list[str] = field(default_factory=list)
     methods: list[DocumentedMethod] = field(default_factory=list)
     history: GitHistory = field(default_factory=GitHistory)
+    imports: list[str] = field(default_factory=list)
+    static_imports: list[str] = field(default_factory=list)
+    fields: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass

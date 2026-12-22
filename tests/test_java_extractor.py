@@ -618,3 +618,2519 @@ class Example {
 
     assert methods[0].javadoc.exists
     assert not methods[1].javadoc.exists
+
+
+# =========================================================
+# HELPERS PARA REFERENCIAS
+# =========================================================
+
+
+def get_documented_class(source, name="Example"):
+    return next(
+        item
+        for item in extract_classes_from_source(source)
+        if item.name == name
+    )
+
+
+def get_references(source, method_name="execute", class_name="Example"):
+    documented_class = get_documented_class(source, class_name)
+
+    method = next(
+        item
+        for item in documented_class.methods
+        if item.name == method_name
+    )
+
+    return method.references
+
+
+# =========================================================
+# IMPORTACIONES
+# =========================================================
+
+
+def test_extract_imports():
+    source = """
+package com.example;
+
+import com.example.service.CustomerService;
+import java.util.List;
+import java.util.concurrent.*;
+
+class Example {
+}
+"""
+
+    documented_class = get_documented_class(source)
+
+    assert documented_class.imports == [
+        "com.example.service.CustomerService",
+        "java.util.List",
+        "java.util.concurrent.*",
+    ]
+
+    assert documented_class.static_imports == []
+
+
+def test_extract_static_imports():
+    source = """
+import static java.lang.Math.max;
+import static com.example.Validator.*;
+
+class Example {
+}
+"""
+
+    documented_class = get_documented_class(source)
+
+    assert documented_class.imports == []
+
+    assert documented_class.static_imports == [
+        "java.lang.Math.max",
+        "com.example.Validator.*",
+    ]
+
+
+def test_nested_class_imports():
+    source = """
+import java.util.List;
+
+class Example {
+    class Inner {
+    }
+}
+"""
+
+    classes = extract_classes_from_source(source)
+
+    assert classes[0].imports == ["java.util.List"]
+    assert classes[1].imports == ["java.util.List"]
+
+    assert classes[0].imports is not classes[1].imports
+
+
+# =========================================================
+# ATRIBUTOS DE CLASE
+# =========================================================
+
+
+def test_extract_class_fields():
+    source = """
+class Example {
+
+    private CustomerService service;
+    private Long id;
+    private int count;
+}
+"""
+
+    documented_class = get_documented_class(source)
+
+    assert documented_class.fields == {
+        "service": "CustomerService",
+        "id": "Long",
+        "count": "int",
+    }
+
+
+def test_extract_generic_fields():
+    source = """
+class Example {
+
+    private List<Customer> customers;
+    private Map<String, Customer> indexed;
+}
+"""
+
+    documented_class = get_documented_class(source)
+
+    assert documented_class.fields == {
+        "customers": "List<Customer>",
+        "indexed": "Map<String, Customer>",
+    }
+
+
+def test_extract_array_fields():
+    source = """
+class Example {
+
+    private String[] names;
+    private int values[];
+    private Long[][] identifiers;
+}
+"""
+
+    documented_class = get_documented_class(source)
+
+    assert documented_class.fields == {
+        "names": "String[]",
+        "values": "int[]",
+        "identifiers": "Long[][]",
+    }
+
+
+def test_extract_multiple_field_declarations():
+    source = """
+class Example {
+
+    private int first, second;
+    private String name, names[];
+}
+"""
+
+    documented_class = get_documented_class(source)
+
+    assert documented_class.fields == {
+        "first": "int",
+        "second": "int",
+        "name": "String",
+        "names": "String[]",
+    }
+
+
+def test_nested_class_fields_are_independent():
+    source = """
+class Example {
+
+    private CustomerService service;
+
+    class Inner {
+        private OtherService service;
+    }
+}
+"""
+
+    classes = extract_classes_from_source(source)
+
+    assert classes[0].fields == {
+        "service": "CustomerService"
+    }
+
+    assert classes[1].fields == {
+        "service": "OtherService"
+    }
+
+
+# =========================================================
+# TIPOS DE OBJETOS INVOCADOS
+# =========================================================
+
+
+def test_reference_on_class_field():
+    source = """
+class Example {
+
+    private CustomerService service;
+
+    void execute(Long id) {
+        service.find(id);
+    }
+}
+"""
+
+    reference = get_references(source)[0]
+
+    assert reference.name == "find"
+    assert reference.qualifier == "service"
+    assert reference.qualifier_type == "CustomerService"
+    assert reference.qualifier_kind == "instance"
+    assert reference.argument_count == 1
+    assert reference.argument_types == ["Long"]
+
+    assert not reference.resolved
+    assert reference.target_id == ""
+
+
+def test_reference_on_parameter():
+    source = """
+class Example {
+
+    void execute(CustomerService service, Long id) {
+        service.find(id);
+    }
+}
+"""
+
+    reference = get_references(source)[0]
+
+    assert reference.qualifier_type == "CustomerService"
+    assert reference.qualifier_kind == "instance"
+    assert reference.argument_types == ["Long"]
+
+
+def test_reference_on_local_variable():
+    source = """
+class Example {
+
+    void execute(Long id) {
+        CustomerService service = new CustomerService();
+        service.find(id);
+    }
+}
+"""
+
+    reference = get_references(source)[0]
+
+    assert reference.qualifier_type == "CustomerService"
+    assert reference.qualifier_kind == "instance"
+    assert reference.argument_types == ["Long"]
+
+
+def test_reference_on_generic_field():
+    source = """
+class Example {
+
+    private Repository<Customer> repository;
+
+    void execute(Customer customer) {
+        repository.save(customer);
+    }
+}
+"""
+
+    reference = get_references(source)[0]
+
+    assert reference.qualifier_type == "Repository<Customer>"
+    assert reference.argument_types == ["Customer"]
+
+
+def test_reference_on_explicit_this_field():
+    source = """
+class Example {
+
+    private CustomerService service;
+
+    void execute(Long id) {
+        this.service.find(id);
+    }
+}
+"""
+
+    reference = get_references(source)[0]
+
+    assert reference.name == "find"
+    assert reference.qualifier == "this.service"
+    assert reference.qualifier_type == "CustomerService"
+    assert reference.qualifier_kind == "instance"
+    assert reference.argument_types == ["Long"]
+
+
+def test_reference_on_current_class():
+    source = """
+class Example {
+
+    void execute() {
+        validate();
+        this.validate();
+    }
+
+    void validate() {
+    }
+}
+"""
+
+    references = get_references(source)
+
+    assert len(references) == 2
+
+    assert references[0].qualifier == ""
+    assert references[1].qualifier == "this"
+
+    assert all(
+        reference.qualifier_kind == "current"
+        for reference in references
+    )
+
+
+def test_reference_on_super():
+    source = """
+class Example extends Parent {
+
+    void execute() {
+        super.validate();
+    }
+}
+"""
+
+    reference = get_references(source)[0]
+
+    assert reference.qualifier == "super"
+    assert reference.qualifier_kind == "super"
+
+
+def test_unknown_qualifier():
+    source = """
+class Example {
+
+    void execute() {
+        repository.save();
+    }
+}
+"""
+
+    reference = get_references(source)[0]
+
+    assert reference.qualifier == "repository"
+    assert reference.qualifier_type == ""
+    assert reference.qualifier_kind == "unknown"
+
+
+def test_static_class_candidate():
+    source = """
+import com.example.CustomerValidator;
+
+class Example {
+
+    void execute(Long id) {
+        CustomerValidator.validate(id);
+    }
+}
+"""
+
+    reference = get_references(source)[0]
+
+    assert reference.qualifier == "CustomerValidator"
+    assert reference.qualifier_kind == "unknown"
+    assert reference.argument_types == ["Long"]
+
+
+# =========================================================
+# TIPOS DE ARGUMENTOS
+# =========================================================
+
+
+def test_parameter_argument_types():
+    source = """
+class Example {
+
+    void execute(Long id, String name, boolean active) {
+        save(id, name, active);
+    }
+}
+"""
+
+    reference = get_references(source)[0]
+
+    assert reference.argument_count == 3
+
+    assert reference.argument_types == [
+        "Long",
+        "String",
+        "boolean",
+    ]
+
+
+def test_local_argument_types():
+    source = """
+class Example {
+
+    void execute() {
+        Long id = 10L;
+        String name = "Example";
+        save(id, name);
+    }
+}
+"""
+
+    reference = get_references(source)[0]
+
+    assert reference.argument_types == [
+        "Long",
+        "String",
+    ]
+
+
+def test_field_argument_types():
+    source = """
+class Example {
+
+    private Long id;
+    private Customer customer;
+
+    void execute() {
+        save(id, customer);
+    }
+}
+"""
+
+    reference = get_references(source)[0]
+
+    assert reference.argument_types == [
+        "Long",
+        "Customer",
+    ]
+
+
+def test_explicit_this_argument():
+    source = """
+class Example {
+
+    private Long id;
+
+    void execute(String id) {
+        save(this.id);
+        save(id);
+    }
+}
+"""
+
+    references = get_references(source)
+
+    assert references[0].argument_types == ["Long"]
+    assert references[1].argument_types == ["String"]
+
+
+@pytest.mark.parametrize("literal,expected", [
+    ("10", "int"),
+    ("10L", "long"),
+    ("true", "boolean"),
+    ("false", "boolean"),
+    ('"Example"', "String"),
+    ("'a'", "char"),
+    ("1.5", "double"),
+    ("1.5f", "float"),
+    ("10d", "double"),
+    ("1e3", "double"),
+    ("0x10", "int"),
+    ("0b10", "int"),
+    ("0x10L", "long"),
+    ("null", ""),
+])
+def test_literal_argument_types(literal, expected):
+    source = f"""
+class Example {{
+
+    void execute() {{
+        save({literal});
+    }}
+}}
+"""
+
+    reference = get_references(source)[0]
+
+    assert reference.argument_types == [expected]
+
+
+def test_cast_argument_type():
+    source = """
+class Example {
+
+    void execute(Object value) {
+        save((Customer) value);
+    }
+}
+"""
+
+    reference = get_references(source)[0]
+
+    assert reference.argument_types == ["Customer"]
+
+
+def test_new_object_argument_type():
+    source = """
+class Example {
+
+    void execute() {
+        save(new Customer());
+    }
+}
+"""
+
+    reference = get_references(source)[0]
+
+    assert reference.argument_types == ["Customer"]
+
+
+def test_new_array_argument_type():
+    source = """
+class Example {
+
+    void execute() {
+        save(new String[10]);
+    }
+}
+"""
+
+    reference = get_references(source)[0]
+
+    assert reference.argument_types == ["String[]"]
+
+
+def test_varargs_argument_type():
+    source = """
+class Example {
+
+    void execute(String... values) {
+        save(values);
+    }
+}
+"""
+
+    reference = get_references(source)[0]
+
+    assert reference.argument_types == ["String[]"]
+
+
+def test_unknown_expression_argument():
+    source = """
+class Example {
+
+    void execute(int a, int b) {
+        save(a + b);
+    }
+}
+"""
+
+    reference = get_references(source)[0]
+
+    assert reference.argument_types == [""]
+
+
+def test_method_return_argument_remains_unknown():
+    source = """
+class Example {
+
+    void execute() {
+        save(getCustomer());
+    }
+}
+"""
+
+    references = get_references(source)
+
+    assert len(references) == 2
+    assert references[0].name == "save"
+    assert references[0].argument_types == [""]
+    assert references[1].name == "getCustomer"
+
+
+# =========================================================
+# AMBITOS DE VARIABLES
+# =========================================================
+
+
+def test_parameter_shadows_field():
+    source = """
+class Example {
+
+    private CustomerService service;
+
+    void execute(AlternativeService service) {
+        service.find();
+    }
+}
+"""
+
+    reference = get_references(source)[0]
+
+    assert reference.qualifier_type == "AlternativeService"
+
+
+def test_local_variable_shadows_field():
+    source = """
+class Example {
+
+    private CustomerService service;
+
+    void execute() {
+        AlternativeService service = new AlternativeService();
+        service.find();
+    }
+}
+"""
+
+    reference = get_references(source)[0]
+
+    assert reference.qualifier_type == "AlternativeService"
+
+
+def test_block_scope():
+    source = """
+class Example {
+
+    private CustomerService service;
+
+    void execute() {
+        service.find();
+
+        {
+            AlternativeService service = new AlternativeService();
+            service.find();
+        }
+
+        service.find();
+    }
+}
+"""
+
+    references = get_references(source)
+
+    assert [
+        reference.qualifier_type
+        for reference in references
+    ] == [
+        "CustomerService",
+        "AlternativeService",
+        "CustomerService",
+    ]
+
+
+def test_declaration_order():
+    source = """
+class Example {
+
+    private CustomerService service;
+
+    void execute() {
+        service.find();
+
+        AlternativeService service = new AlternativeService();
+
+        service.find();
+    }
+}
+"""
+
+    references = get_references(source)
+
+    assert references[0].qualifier_type == "CustomerService"
+    assert references[1].qualifier_type == "AlternativeService"
+
+
+def test_if_block_scope():
+    source = """
+class Example {
+
+    private CustomerService service;
+
+    void execute(boolean condition) {
+        if (condition) {
+            AlternativeService service = new AlternativeService();
+            service.find();
+        }
+
+        service.find();
+    }
+}
+"""
+
+    references = get_references(source)
+
+    assert references[0].qualifier_type == "AlternativeService"
+    assert references[1].qualifier_type == "CustomerService"
+
+
+def test_for_scope():
+    source = """
+class Example {
+
+    private Long value;
+
+    void execute() {
+        for (int value = 0; value < 10; value++) {
+            save(value);
+        }
+
+        save(value);
+    }
+}
+"""
+
+    references = get_references(source)
+
+    assert references[0].argument_types == ["int"]
+    assert references[1].argument_types == ["Long"]
+
+
+def test_enhanced_for_scope():
+    source = """
+class Example {
+
+    private Long value;
+
+    void execute(List<Customer> customers) {
+        for (Customer value : customers) {
+            save(value);
+        }
+
+        save(value);
+    }
+}
+"""
+
+    references = get_references(source)
+
+    assert references[0].argument_types == ["Customer"]
+    assert references[1].argument_types == ["Long"]
+
+
+def test_catch_scope():
+    source = """
+class Example {
+
+    private String error;
+
+    void execute() {
+        try {
+        } catch (IllegalArgumentException error) {
+            save(error);
+        }
+
+        save(error);
+    }
+}
+"""
+
+    references = get_references(source)
+
+    assert references[0].argument_types == [
+        "IllegalArgumentException"
+    ]
+
+    assert references[1].argument_types == ["String"]
+
+
+def test_synchronized_scope():
+    source = """
+class Example {
+
+    private CustomerService service;
+
+    void execute() {
+        synchronized (this) {
+            AlternativeService service = new AlternativeService();
+            service.find();
+        }
+
+        service.find();
+    }
+}
+"""
+
+    references = get_references(source)
+
+    assert references[0].qualifier_type == "AlternativeService"
+    assert references[1].qualifier_type == "CustomerService"
+
+
+def test_lambda_parameter_scope():
+    source = """
+class Example {
+
+    private String value;
+
+    void execute() {
+        Consumer<Customer> consumer = (Customer value) -> save(value);
+        save(value);
+    }
+}
+"""
+
+    references = get_references(source)
+
+    assert references[0].argument_types == ["Customer"]
+    assert references[1].argument_types == ["String"]
+
+
+def test_inferred_lambda_parameter_remains_unknown():
+    source = """
+class Example {
+
+    private String value;
+
+    void execute() {
+        Consumer<Customer> consumer = value -> save(value);
+        save(value);
+    }
+}
+"""
+
+    references = get_references(source)
+
+    assert references[0].argument_types == [""]
+    assert references[1].argument_types == ["String"]
+
+
+def test_explicit_this_ignores_local_shadowing():
+    source = """
+class Example {
+
+    private CustomerService service;
+
+    void execute(AlternativeService service) {
+        service.find();
+        this.service.find();
+    }
+}
+"""
+
+    references = get_references(source)
+
+    assert references[0].qualifier_type == "AlternativeService"
+    assert references[1].qualifier_type == "CustomerService"
+
+
+# =========================================================
+# EXPRESIONES Y REFERENCIAS NO RESUELTAS
+# =========================================================
+
+
+def test_chained_invocations():
+    source = """
+class Example {
+
+    private CustomerService service;
+
+    void execute(Long id) {
+        service.find(id).getName();
+    }
+}
+"""
+
+    references = get_references(source)
+
+    assert len(references) == 2
+
+    assert references[0].name == "find"
+    assert references[0].qualifier_type == "CustomerService"
+    assert references[0].argument_types == ["Long"]
+
+    assert references[1].name == "getName"
+    assert references[1].qualifier_kind == "expression"
+    assert references[1].qualifier_type == ""
+
+
+def test_unknown_nested_qualifier():
+    source = """
+class Example {
+
+    private CustomerService service;
+
+    void execute() {
+        service.repository.save();
+    }
+}
+"""
+
+    reference = get_references(source)[0]
+
+    assert reference.qualifier == "service.repository"
+    assert reference.qualifier_type == ""
+    assert reference.qualifier_kind == "unknown"
+
+
+def test_anonymous_class_methods_not_attributed_to_outer_method():
+    source = """
+class Example {
+
+    void execute() {
+        Runnable runnable = new Runnable() {
+            public void run() {
+                internal();
+            }
+        };
+
+        external();
+    }
+}
+"""
+
+    references = get_references(source)
+
+    assert len(references) == 1
+    assert references[0].name == "external"
+
+
+def test_local_class_methods_not_attributed_to_outer_method():
+    source = """
+class Example {
+
+    void execute() {
+        class Local {
+            void run() {
+                internal();
+            }
+        }
+
+        external();
+    }
+}
+"""
+
+    references = get_references(source)
+
+    assert len(references) == 1
+    assert references[0].name == "external"
+
+
+def test_interface_without_body_has_no_references():
+    source = """
+interface Example {
+
+    Customer find(Long id);
+}
+"""
+
+    documented_class = get_documented_class(source)
+
+    assert not documented_class.methods[0].has_body
+    assert documented_class.methods[0].references == []
+
+
+# =========================================================
+# INDEPENDENCIA DEL FRAMEWORK
+# =========================================================
+
+
+@pytest.mark.parametrize("annotation", [
+    "",
+    "@Autowired",
+    "@Inject",
+    "@Resource",
+])
+def test_framework_independent_field_type(annotation):
+    source = f"""
+class Example {{
+
+    {annotation}
+    private CustomerService service;
+
+    void execute(Long id) {{
+        service.find(id);
+    }}
+}}
+"""
+
+    reference = get_references(source)[0]
+
+    assert reference.qualifier_type == "CustomerService"
+    assert reference.qualifier_kind == "instance"
+    assert reference.argument_types == ["Long"]
+
+
+def test_customer_controller_reference():
+    source = """
+package com.example.controller;
+
+import com.example.service.CustomerService;
+import com.example.dto.CustomerDTO;
+
+@RestController
+public class CustomerController {
+
+    private final CustomerService service;
+
+    public CustomerController(CustomerService service) {
+        this.service = service;
+    }
+
+    @GetMapping("/{id}")
+    public CustomerDTO find(@PathVariable Long id) {
+        return service.find(id);
+    }
+}
+"""
+
+    documented_class = get_documented_class(
+        source,
+        "CustomerController"
+    )
+
+    assert documented_class.fields == {
+        "service": "CustomerService"
+    }
+
+    assert documented_class.imports == [
+        "com.example.service.CustomerService",
+        "com.example.dto.CustomerDTO",
+    ]
+
+    method = next(
+        item
+        for item in documented_class.methods
+        if item.name == "find"
+    )
+
+    reference = method.references[0]
+
+    assert reference.name == "find"
+    assert reference.qualifier == "service"
+    assert reference.qualifier_type == "CustomerService"
+    assert reference.qualifier_kind == "instance"
+    assert reference.argument_types == ["Long"]
+
+    assert not reference.resolved
+    assert reference.target_id == ""
+
+
+# =========================================================
+# TREE-SITTER - SINTAXIS JAVA MODERNA
+# =========================================================
+
+
+def test_module_declaration():
+    source = """
+module com.example {
+    requires java.sql;
+    exports com.example.service;
+}
+"""
+
+    assert extract_classes_from_source(source) == []
+    assert extract_methods_from_source(source) == []
+
+
+def test_record_extraction():
+    source = """
+package com.example;
+
+/**
+ * Representa un cliente.
+ */
+public record Customer(Long id, String name) {
+
+    /**
+     * Retorna el nombre del cliente.
+     */
+    public String displayName() {
+        return name;
+    }
+}
+"""
+
+    classes = extract_classes_from_source(source)
+
+    assert len(classes) == 1
+
+    documented_class = classes[0]
+
+    assert documented_class.kind == "record"
+    assert documented_class.name == "Customer"
+    assert documented_class.qualified_name == "com.example.Customer"
+    assert documented_class.description == "Representa un cliente."
+
+    assert documented_class.fields == {
+        "id": "Long",
+        "name": "String",
+    }
+
+    assert len(documented_class.methods) == 1
+
+    method = documented_class.methods[0]
+
+    assert method.name == "displayName"
+    assert method.return_type == "String"
+    assert method.signature == "public String displayName()"
+    assert method.has_body
+    assert method.javadoc["exists"]
+
+    assert method.id == (
+        "<memory>::com.example.Customer"
+        "::method:displayName()"
+    )
+
+
+def test_record_does_not_generate_implicit_methods():
+    source = """
+public record Customer(Long id, String name) {}
+"""
+
+    documented_class = extract_classes_from_source(source)[0]
+
+    assert documented_class.kind == "record"
+    assert documented_class.methods == []
+
+
+def test_record_compact_constructor():
+    source = """
+public record Customer(Long id, String name) {
+
+    public Customer {
+        validate(id, name);
+    }
+}
+"""
+
+    documented_class = extract_classes_from_source(source)[0]
+
+    assert len(documented_class.methods) == 1
+
+    constructor = documented_class.methods[0]
+
+    assert constructor.name == "Customer"
+    assert constructor.kind == "constructor"
+    assert constructor.return_type == ""
+    assert constructor.has_body
+
+    assert constructor.parameters == [
+        {"name": "id", "type": "Long"},
+        {"name": "name", "type": "String"},
+    ]
+
+    assert constructor.signature == (
+        "public Customer(Long id, String name)"
+    )
+
+    assert constructor.id == (
+        "<memory>::Customer::constructor:Customer(Long,String)"
+    )
+
+    assert len(constructor.references) == 1
+
+    reference = constructor.references[0]
+
+    assert reference.name == "validate"
+    assert reference.argument_types == ["Long", "String"]
+
+
+def test_record_explicit_constructor():
+    source = """
+public record Customer(Long id, String name) {
+
+    public Customer(Long id, String name) {
+        this.id = id;
+        this.name = name;
+    }
+}
+"""
+
+    documented_class = extract_classes_from_source(source)[0]
+
+    assert len(documented_class.methods) == 1
+
+    constructor = documented_class.methods[0]
+
+    assert constructor.kind == "constructor"
+    assert constructor.name == "Customer"
+    assert constructor.has_body
+
+    assert constructor.parameters == [
+        {"name": "id", "type": "Long"},
+        {"name": "name", "type": "String"},
+    ]
+
+
+def test_record_methods_excluded_from_ai_evaluation():
+    source = """
+public record Customer(Long id, String name) {
+
+    public Customer {
+        validate(id);
+    }
+
+    public String displayName() {
+        return name;
+    }
+}
+
+class Service {
+
+    public void execute() {}
+}
+"""
+
+    methods = extract_methods_from_source(source)
+
+    assert len(methods) == 1
+    assert methods[0].class_name == "Service"
+    assert methods[0].method_name == "execute"
+
+
+def test_sealed_and_non_sealed_classes():
+    source = """
+public sealed class Parent permits Child, OtherChild {
+
+    public void execute() {}
+}
+
+final class Child extends Parent {}
+
+non-sealed class OtherChild extends Parent {}
+"""
+
+    classes = {
+        item.name: item
+        for item in extract_classes_from_source(source)
+    }
+
+    assert len(classes) == 3
+
+    assert "sealed" in classes["Parent"].modifiers
+    assert "final" in classes["Child"].modifiers
+    assert "non-sealed" in classes["OtherChild"].modifiers
+
+    assert classes["Child"].extends == ["Parent"]
+    assert classes["OtherChild"].extends == ["Parent"]
+
+    methods = extract_methods_from_source(source)
+
+    assert len(methods) == 1
+    assert methods[0].method_name == "execute"
+
+
+def test_sealed_interface():
+    source = """
+sealed interface Service permits DefaultService {
+
+    void execute();
+}
+
+final class DefaultService implements Service {
+
+    public void execute() {}
+}
+"""
+
+    classes = {
+        item.name: item
+        for item in extract_classes_from_source(source)
+    }
+
+    service = classes["Service"]
+
+    assert service.kind == "interface"
+    assert "sealed" in service.modifiers
+    assert not service.methods[0].has_body
+
+    implementation = classes["DefaultService"]
+
+    assert implementation.implements == ["Service"]
+    assert implementation.methods[0].has_body
+
+
+# =========================================================
+# TREE-SITTER - SWITCH Y PATTERN MATCHING
+# =========================================================
+
+
+def test_switch_expression():
+    source = """
+class Example {
+
+    public int execute(int value) {
+        return switch (value) {
+            case 1 -> 10;
+            case 2 -> 20;
+            default -> 0;
+        };
+    }
+}
+"""
+
+    method = extract_methods_from_source(source)[0]
+
+    assert method.method_name == "execute"
+    assert "return switch (value)" in method.method_body
+    assert "case 1 -> 10;" in method.method_body
+    assert "default -> 0;" in method.method_body
+    assert method.method_body.strip().endswith("}")
+
+
+def test_switch_expression_with_references():
+    source = """
+class Example {
+
+    int execute(int value) {
+        return switch (value) {
+            case 1 -> first(value);
+            default -> second(value);
+        };
+    }
+}
+"""
+
+    references = get_references(source)
+
+    assert [
+        reference.name
+        for reference in references
+    ] == [
+        "first",
+        "second",
+    ]
+
+    assert [
+        reference.argument_types
+        for reference in references
+    ] == [
+        ["int"],
+        ["int"],
+    ]
+
+
+def test_switch_expression_with_yield():
+    source = """
+class Example {
+
+    int execute(int value) {
+        return switch (value) {
+            case 1 -> {
+                int result = calculate(value);
+                yield result;
+            }
+            default -> 0;
+        };
+    }
+}
+"""
+
+    method = extract_methods_from_source(source)[0]
+
+    assert "yield result;" in method.method_body
+
+    references = get_references(source)
+
+    assert len(references) == 1
+    assert references[0].name == "calculate"
+    assert references[0].argument_types == ["int"]
+
+
+def test_switch_rule_scope():
+    source = """
+class Example {
+
+    private Long value;
+
+    void execute(int option) {
+        switch (option) {
+            case 1 -> {
+                String value = "Example";
+                save(value);
+            }
+            default -> save(value);
+        }
+
+        save(value);
+    }
+}
+"""
+
+    references = get_references(source)
+
+    assert [
+        reference.argument_types
+        for reference in references
+    ] == [
+        ["String"],
+        ["Long"],
+        ["Long"],
+    ]
+
+
+def test_switch_pattern_matching():
+    source = """
+class Example {
+
+    String execute(Object value) {
+        return switch (value) {
+            case String text -> format(text);
+            case Integer number -> format(number);
+            default -> "Unknown";
+        };
+    }
+}
+"""
+
+    method = extract_methods_from_source(source)[0]
+
+    assert "case String text -> format(text);" in method.method_body
+    assert "case Integer number -> format(number);" in method.method_body
+
+    references = get_references(source)
+
+    assert len(references) == 2
+
+    assert [
+        reference.name
+        for reference in references
+    ] == [
+        "format",
+        "format",
+    ]
+
+    # Flow-dependent type resolution is not implemented.
+    assert references[0].argument_types == [""]
+    assert references[1].argument_types == [""]
+
+
+def test_instanceof_pattern_matching():
+    source = """
+class Example {
+
+    void execute(Object value) {
+        if (value instanceof String text) {
+            save(text);
+        }
+    }
+}
+"""
+
+    method = extract_methods_from_source(source)[0]
+
+    assert "value instanceof String text" in method.method_body
+
+    references = get_references(source)
+
+    assert len(references) == 1
+    assert references[0].name == "save"
+    assert references[0].argument_types == [""]
+
+
+# =========================================================
+# TREE-SITTER - TEXT BLOCKS
+# =========================================================
+
+
+def test_text_block_method_extraction():
+    source = '''
+class Example {
+
+    public String execute() {
+        String value = """
+            {
+                "name": "Example",
+                "value": "{id}"
+            }
+            """;
+
+        return value;
+    }
+
+    public void anotherMethod() {}
+}
+'''
+
+    methods = extract_methods_from_source(source)
+
+    assert len(methods) == 2
+
+    method = methods[0]
+
+    assert method.method_name == "execute"
+    assert 'String value = """' in method.method_body
+    assert '"value": "{id}"' in method.method_body
+    assert "return value;" in method.method_body
+    assert "anotherMethod" not in method.method_body
+
+
+def test_text_block_argument_type():
+    source = '''
+class Example {
+
+    void execute() {
+        save("""
+            Example
+            """);
+    }
+}
+'''
+
+    references = get_references(source)
+
+    assert len(references) == 1
+    assert references[0].name == "save"
+    assert references[0].argument_types == ["String"]
+
+
+# =========================================================
+# TREE-SITTER - INFERENCIA DE VARIABLES VAR
+# =========================================================
+
+
+def test_var_object_type_inference():
+    source = """
+class Example {
+
+    void execute(Long id) {
+        var service = new CustomerService();
+        service.find(id);
+    }
+}
+"""
+
+    reference = get_references(source)[0]
+
+    assert reference.name == "find"
+    assert reference.qualifier == "service"
+    assert reference.qualifier_type == "CustomerService"
+    assert reference.qualifier_kind == "instance"
+    assert reference.argument_types == ["Long"]
+
+
+@pytest.mark.parametrize("initializer,expected", [
+    ("10", "int"),
+    ("10L", "long"),
+    ("true", "boolean"),
+    ("false", "boolean"),
+    ('"Example"', "String"),
+    ("'a'", "char"),
+    ("1.5", "double"),
+    ("1.5f", "float"),
+    ("new Customer()", "Customer"),
+    ("new String[10]", "String[]"),
+])
+def test_var_argument_type_inference(initializer, expected):
+    source = f"""
+class Example {{
+
+    void execute() {{
+        var value = {initializer};
+        save(value);
+    }}
+}}
+"""
+
+    references = get_references(source)
+
+    assert len(references) == 1
+    assert references[0].name == "save"
+    assert references[0].argument_types == [expected]
+
+
+def test_var_type_inference_from_parameter():
+    source = """
+class Example {
+
+    void execute(Customer customer) {
+        var value = customer;
+        save(value);
+    }
+}
+"""
+
+    reference = get_references(source)[0]
+
+    assert reference.argument_types == ["Customer"]
+
+
+def test_var_type_inference_from_cast():
+    source = """
+class Example {
+
+    void execute(Object value) {
+        var customer = (Customer) value;
+        save(customer);
+    }
+}
+"""
+
+    reference = get_references(source)[0]
+
+    assert reference.argument_types == ["Customer"]
+
+
+def test_var_unknown_method_return_type():
+    source = """
+class Example {
+
+    void execute() {
+        var customer = getCustomer();
+        save(customer);
+    }
+}
+"""
+
+    references = get_references(source)
+
+    assert len(references) == 2
+    assert references[0].name == "getCustomer"
+    assert references[1].name == "save"
+    assert references[1].argument_types == [""]
+
+
+def test_var_unknown_expression_type():
+    source = """
+class Example {
+
+    void execute(int a, int b) {
+        var value = a + b;
+        save(value);
+    }
+}
+"""
+
+    reference = get_references(source)[0]
+
+    assert reference.argument_types == [""]
+
+
+def test_var_block_scope():
+    source = """
+class Example {
+
+    private CustomerService service;
+
+    void execute() {
+        service.find();
+
+        {
+            var service = new AlternativeService();
+            service.find();
+        }
+
+        service.find();
+    }
+}
+"""
+
+    references = get_references(source)
+
+    assert [
+        reference.qualifier_type
+        for reference in references
+    ] == [
+        "CustomerService",
+        "AlternativeService",
+        "CustomerService",
+    ]
+
+
+def test_var_enhanced_for_remains_unknown():
+    source = """
+class Example {
+
+    private String value;
+
+    void execute(List<Customer> customers) {
+        for (var value : customers) {
+            save(value);
+        }
+
+        save(value);
+    }
+}
+"""
+
+    references = get_references(source)
+
+    assert references[0].argument_types == [""]
+    assert references[1].argument_types == ["String"]
+
+
+def test_var_lambda_parameter_remains_unknown():
+    source = """
+class Example {
+
+    private String value;
+
+    void execute() {
+        Consumer<Customer> consumer = (var value) -> save(value);
+        save(value);
+    }
+}
+"""
+
+    references = get_references(source)
+
+    assert references[0].argument_types == [""]
+    assert references[1].argument_types == ["String"]
+
+
+# =========================================================
+# TREE-SITTER - POSICIONES Y DELIMITACION DEL CST
+# =========================================================
+
+
+def test_unicode_method_extraction():
+    source = """class Example {
+    // Información anterior al método: áéíóú ñ 日本語
+    /**
+     * Retorna información del cliente.
+     */
+    public String descripción() {
+        return "Información del cliente";
+    }
+}"""
+
+    method = extract_methods_from_source(source)[0]
+
+    assert method.method_name == "descripción"
+    assert method.line_start == 6
+    assert method.line_end == 8
+
+    assert method.javadoc.description == (
+        "Retorna información del cliente."
+    )
+
+    assert method.method_body == (
+        '    public String descripción() {\n'
+        '        return "Información del cliente";\n'
+        '    }'
+    )
+
+
+def test_unicode_before_method_on_same_line():
+    source = (
+        'class Example { String name = "áéíóú"; '
+        'public void execute() {} }'
+    )
+
+    method = extract_methods_from_source(source)[0]
+
+    assert method.method_name == "execute"
+    assert method.method_body == "public void execute() {}"
+    assert method.line_start == 1
+    assert method.line_end == 1
+
+
+@pytest.mark.parametrize("line_ending", [
+    "\n",
+    "\r\n",
+])
+def test_method_positions_with_line_endings(line_ending):
+    source = line_ending.join([
+        "class Example {",
+        '    @GetMapping("/{id}")',
+        "    public int execute() {",
+        "        return 10;",
+        "    }",
+        "}",
+    ])
+
+    method = extract_methods_from_source(source)[0]
+
+    assert method.line_start == 2
+    assert method.line_end == 5
+
+    assert method.method_body == (
+        '    @GetMapping("/{id}")\n'
+        '    public int execute() {\n'
+        '        return 10;\n'
+        '    }'
+    )
+
+
+def test_multiple_methods_on_same_line():
+    source = (
+        "class Example { "
+        "void first() {} "
+        "void second() {} "
+        "}"
+    )
+
+    methods = extract_methods_from_source(source)
+
+    assert len(methods) == 2
+
+    assert methods[0].method_body == "void first() {}"
+    assert methods[1].method_body == "void second() {}"
+
+    assert methods[0].line_start == 1
+    assert methods[0].line_end == 1
+    assert methods[1].line_start == 1
+    assert methods[1].line_end == 1
+
+
+def test_method_between_other_class_members_on_same_line():
+    source = (
+        "class Example { "
+        "int first; "
+        "void execute() {} "
+        "int second; "
+        "}"
+    )
+
+    method = extract_methods_from_source(source)[0]
+
+    assert method.method_body == "void execute() {}"
+
+
+def test_method_with_multiline_modifiers():
+    source = """class Example {
+    public
+    static
+    final
+    int execute() {
+        return 10;
+    }
+}"""
+
+    method = extract_methods_from_source(source)[0]
+
+    assert method.line_start == 2
+    assert method.line_end == 7
+
+    assert method.method_body == (
+        "    public\n"
+        "    static\n"
+        "    final\n"
+        "    int execute() {\n"
+        "        return 10;\n"
+        "    }"
+    )
+
+    assert method.signature == "final public static int execute()"
+
+
+def test_documented_method_line_positions():
+    source = """class Example {
+    @Override
+    public void execute() {
+        process();
+    }
+}"""
+
+    method = extract_classes_from_source(source)[0].methods[0]
+
+    assert method.line_start == 2
+    assert method.line_end == 5
+
+
+def test_method_body_contains_throws_declaration():
+    source = """
+class Example {
+
+    public void execute()
+        throws IOException, IllegalArgumentException {
+        process();
+    }
+}
+"""
+
+    method = extract_methods_from_source(source)[0]
+
+    assert (
+        "throws IOException, IllegalArgumentException"
+        in method.method_body
+    )
+
+    assert "process();" in method.method_body
+
+    # Preserve the original AI evaluation signature format.
+    assert method.signature == "public void execute()"
+
+    documented_method = (
+        extract_classes_from_source(source)[0].methods[0]
+    )
+
+    assert documented_method.declared_exceptions == [
+        "IOException",
+        "IllegalArgumentException",
+    ]
+
+    assert documented_method.signature == (
+        "public void execute() "
+        "throws IOException, IllegalArgumentException"
+    )
+
+
+# =========================================================
+# TREE-SITTER - ASOCIACION DE JAVADOC
+# =========================================================
+
+
+def test_javadoc_and_method_on_same_line():
+    source = (
+        "class Example { "
+        "/** Executes the operation. */ "
+        "public void execute() {} "
+        "}"
+    )
+
+    method = extract_methods_from_source(source)[0]
+
+    assert method.javadoc.exists
+    assert method.javadoc.description == "Executes the operation."
+    assert method.method_body == "public void execute() {}"
+
+
+def test_regular_block_comment_is_not_javadoc():
+    source = """
+class Example {
+
+    /* Regular block comment. */
+    public void execute() {}
+}
+"""
+
+    method = extract_methods_from_source(source)[0]
+
+    assert not method.javadoc.exists
+
+
+def test_line_comment_is_not_javadoc():
+    source = """
+class Example {
+
+    // Regular line comment.
+    public void execute() {}
+}
+"""
+
+    method = extract_methods_from_source(source)[0]
+
+    assert not method.javadoc.exists
+
+
+def test_field_javadoc_not_associated_with_method():
+    source = """
+class Example {
+
+    /** Customer identifier. */
+    private Long id;
+
+    public void execute() {}
+}
+"""
+
+    method = extract_methods_from_source(source)[0]
+
+    assert not method.javadoc.exists
+
+
+def test_all_supported_javadoc_tags():
+    raw = """
+/**
+ * General description.
+ *
+ * @param id Customer identifier
+ * @return Customer found
+ * @throws IllegalArgumentException Invalid identifier
+ * @author Example Author
+ * @since 1.0
+ * @deprecated Use another method
+ * @purpose Find a customer
+ * @inputs Customer identifier
+ * @outputs Customer information
+ * @example find(10L)
+ * @uses CustomerService.find
+ * @precondition Identifier must exist
+ * @postcondition Customer is returned
+ * @sideEffects None
+ * @businessRule Only active customers
+ * @ticket CRQ-123
+ * @requirements REQ-001
+ * @notes Additional information
+ */
+"""
+
+    javadoc = parse_javadoc(raw).to_dict()
+
+    assert javadoc["exists"]
+    assert javadoc["description"] == "General description."
+
+    assert javadoc["params"][0]["name"] == "id"
+    assert javadoc["params"][0]["description"] == (
+        "Customer identifier"
+    )
+
+    assert javadoc["return"] == "Customer found"
+
+    assert javadoc["throws"] == [
+        "IllegalArgumentException Invalid identifier"
+    ]
+
+    assert javadoc["author"] == "Example Author"
+    assert javadoc["since"] == "1.0"
+    assert javadoc["deprecated"] == "Use another method"
+    assert javadoc["purpose"] == "Find a customer"
+    assert javadoc["inputs"] == "Customer identifier"
+    assert javadoc["outputs"] == "Customer information"
+    assert javadoc["example"] == "find(10L)"
+    assert javadoc["uses"] == ["CustomerService.find"]
+    assert javadoc["precondition"] == "Identifier must exist"
+    assert javadoc["postcondition"] == "Customer is returned"
+    assert javadoc["sideEffects"] == "None"
+    assert javadoc["businessRule"] == "Only active customers"
+    assert javadoc["ticket"] == "CRQ-123"
+    assert javadoc["requirements"] == "REQ-001"
+    assert javadoc["notes"] == "Additional information"
+
+
+# =========================================================
+# TREE-SITTER - TIPOS Y DECLARACIONES ADICIONALES
+# =========================================================
+
+
+def test_fully_qualified_field_types():
+    source = """
+class Example {
+
+    private com.example.service.CustomerService service;
+    private java.util.List<Customer> customers;
+}
+"""
+
+    documented_class = get_documented_class(source)
+
+    assert documented_class.fields == {
+        "service": "com.example.service.CustomerService",
+        "customers": "java.util.List<Customer>",
+    }
+
+
+def test_generic_wildcard_types():
+    source = """
+class Example {
+
+    private List<?> values;
+    private List<? extends Customer> customers;
+    private List<? super Customer> consumers;
+}
+"""
+
+    documented_class = get_documented_class(source)
+
+    assert documented_class.fields == {
+        "values": "List<?>",
+        "customers": "List<? extends Customer>",
+        "consumers": "List<? super Customer>",
+    }
+
+
+def test_nested_generic_types():
+    source = """
+class Example {
+
+    private Map<String, List<Customer>> customers;
+}
+"""
+
+    documented_class = get_documented_class(source)
+
+    assert documented_class.fields == {
+        "customers": "Map<String, List<Customer>>"
+    }
+
+
+def test_multiple_array_dimensions_in_arguments():
+    source = """
+class Example {
+
+    void execute() {
+        save(new String[10][20]);
+        save(new Long[10][]);
+    }
+}
+"""
+
+    references = get_references(source)
+
+    assert references[0].argument_types == ["String[][]"]
+    assert references[1].argument_types == ["Long[][]"]
+
+
+def test_array_parameter_declared_after_name():
+    source = """
+class Example {
+
+    void execute(String values[]) {
+        save(values);
+    }
+}
+"""
+
+    method = get_documented_class(source).methods[0]
+
+    assert method.parameters == [
+        {"name": "values", "type": "String[]"}
+    ]
+
+    assert method.references[0].argument_types == ["String[]"]
+
+
+def test_array_return_type_declared_after_parameters():
+    source = """
+class Example {
+
+    String execute()[] {
+        return new String[10];
+    }
+}
+"""
+
+    method = extract_methods_from_source(source)[0]
+
+    assert method.return_type == "String[]"
+    assert method.signature == "String[] execute()"
+
+
+def test_annotation_type_declaration():
+    source = """
+public @interface Example {
+
+    String value();
+
+    int count() default 10;
+}
+"""
+
+    documented_class = get_documented_class(source)
+
+    assert documented_class.kind == "annotation"
+    assert len(documented_class.methods) == 2
+
+    methods = {
+        method.name: method
+        for method in documented_class.methods
+    }
+
+    assert methods["value"].return_type == "String"
+    assert methods["count"].return_type == "int"
+
+    assert methods["value"].visibility == "public"
+    assert methods["count"].visibility == "public"
+
+    assert not methods["value"].has_body
+    assert not methods["count"].has_body
+
+    assert methods["value"].references == []
+    assert methods["count"].references == []
+
+    assert extract_methods_from_source(source) == []
+
+
+def test_enum_methods_and_constructors():
+    source = """
+enum Example {
+
+    FIRST,
+    SECOND;
+
+    Example() {}
+
+    public void execute() {
+        validate();
+    }
+
+    private void validate() {}
+}
+"""
+
+    documented_class = get_documented_class(source)
+
+    assert documented_class.kind == "enum"
+
+    assert [
+        method.name
+        for method in documented_class.methods
+    ] == [
+        "Example",
+        "execute",
+        "validate",
+    ]
+
+    assert documented_class.methods[0].kind == "constructor"
+
+    methods = extract_methods_from_source(source)
+
+    assert [
+        method.method_name
+        for method in methods
+    ] == [
+        "execute",
+        "validate",
+    ]
+
+
+def test_ai_evaluation_excludes_nested_and_interface_methods():
+    source = """
+interface Service {
+
+    default void execute() {}
+}
+
+abstract class Example {
+
+    abstract void pending();
+
+    public void execute() {}
+
+    class Inner {
+
+        public void internal() {}
+    }
+}
+"""
+
+    methods = extract_methods_from_source(source)
+
+    assert len(methods) == 1
+    assert methods[0].class_name == "Example"
+    assert methods[0].method_name == "execute"
+
+
+# =========================================================
+# TREE-SITTER - TRY-WITH-RESOURCES Y AMBITOS
+# =========================================================
+
+
+def test_try_with_resources_scope():
+    source = """
+class Example {
+
+    private String resource;
+
+    void execute() {
+        try (InputStream resource = open()) {
+            save(resource);
+        }
+
+        save(resource);
+    }
+}
+"""
+
+    references = get_references(source)
+
+    assert [
+        reference.name
+        for reference in references
+    ] == [
+        "open",
+        "save",
+        "save",
+    ]
+
+    assert references[1].argument_types == ["InputStream"]
+    assert references[2].argument_types == ["String"]
+
+
+def test_try_with_resources_multiple_declarations():
+    source = """
+class Example {
+
+    void execute() {
+        try (
+            InputStream input = openInput();
+            OutputStream output = openOutput()
+        ) {
+            copy(input, output);
+        }
+    }
+}
+"""
+
+    references = get_references(source)
+
+    assert [
+        reference.name
+        for reference in references
+    ] == [
+        "openInput",
+        "openOutput",
+        "copy",
+    ]
+
+    assert references[2].argument_types == [
+        "InputStream",
+        "OutputStream",
+    ]
+
+
+def test_try_with_resources_catch_and_finally_scope():
+    source = """
+class Example {
+
+    private String resource;
+
+    void execute() {
+        try (InputStream resource = open()) {
+            save(resource);
+        } catch (IOException error) {
+            save(resource);
+            save(error);
+        } finally {
+            save(resource);
+        }
+    }
+}
+"""
+
+    references = get_references(source)
+
+    assert [
+        reference.name
+        for reference in references
+    ] == [
+        "open",
+        "save",
+        "save",
+        "save",
+        "save",
+    ]
+
+    assert [
+        reference.argument_types
+        for reference in references[1:]
+    ] == [
+        ["InputStream"],
+        ["String"],
+        ["IOException"],
+        ["String"],
+    ]
+
+
+def test_try_with_existing_resource():
+    source = """
+class Example {
+
+    void execute(InputStream input) {
+        try (input) {
+            save(input);
+        }
+
+        save(input);
+    }
+}
+"""
+
+    references = get_references(source)
+
+    assert len(references) == 2
+
+    assert references[0].argument_types == ["InputStream"]
+    assert references[1].argument_types == ["InputStream"]
+
+
+def test_try_with_var_resource():
+    source = """
+class Example {
+
+    void execute() {
+        try (var resource = new CustomerResource()) {
+            resource.process();
+        }
+    }
+}
+"""
+
+    references = get_references(source)
+
+    assert len(references) == 1
+
+    reference = references[0]
+
+    assert reference.name == "process"
+    assert reference.qualifier == "resource"
+    assert reference.qualifier_type == "CustomerResource"
+    assert reference.qualifier_kind == "instance"
+
+
+def test_multi_catch_type_remains_unknown():
+    source = """
+class Example {
+
+    private String error;
+
+    void execute() {
+        try {
+            process();
+        } catch (IOException | SQLException error) {
+            save(error);
+        }
+
+        save(error);
+    }
+}
+"""
+
+    references = get_references(source)
+
+    assert len(references) == 3
+
+    assert references[0].name == "process"
+    assert references[1].argument_types == [""]
+    assert references[2].argument_types == ["String"]
+
+
+# =========================================================
+# TREE-SITTER - ERRORES SINTACTICOS
+# =========================================================
+
+
+@pytest.mark.parametrize("source", [
+    "public class {",
+    "class Example { void execute() {",
+    "class Example { void execute() { int value = ; } }",
+    "class Example { void execute() { return 10 } }",
+])
+def test_invalid_java_source(source):
+    from analyzer.java_extractor import JavaSyntaxError
+
+    with pytest.raises(JavaSyntaxError):
+        extract_methods_from_source(source)
+
+    with pytest.raises(JavaSyntaxError):
+        extract_classes_from_source(source)
+
+
+def test_syntax_error_contains_position():
+    from analyzer.java_extractor import JavaSyntaxError
+
+    source = """
+class Example {
+
+    void execute() {
+        int value = ;
+    }
+}
+"""
+
+    with pytest.raises(JavaSyntaxError) as error:
+        extract_classes_from_source(source)
+
+    message = str(error.value)
+
+    assert "line" in message
+    assert "column" in message
+
+
+def test_invalid_source_does_not_return_partial_classes():
+    from analyzer.java_extractor import JavaSyntaxError
+
+    source = """
+class Valid {
+
+    void execute() {}
+}
+
+class Invalid {
+
+    void execute() {
+        int value = ;
+    }
+}
+"""
+
+    with pytest.raises(JavaSyntaxError):
+        extract_classes_from_source(source)
+
+    with pytest.raises(JavaSyntaxError):
+        extract_methods_from_source(source)
+
+
+def test_semantically_invalid_but_syntactically_valid_source():
+    source = """
+class Example {
+
+    UnknownType execute() {
+        return unknownVariable;
+    }
+}
+"""
+
+    methods = extract_methods_from_source(source)
+
+    assert len(methods) == 1
+    assert methods[0].return_type == "UnknownType"
+    assert "return unknownVariable;" in methods[0].method_body
+
+
+def test_empty_java_source():
+    assert extract_methods_from_source("") == []
+    assert extract_classes_from_source("") == []
+
+
+def test_java_source_with_only_comments():
+    source = """
+// Example comment.
+
+/*
+ * Another comment.
+ */
+"""
+
+    assert extract_methods_from_source(source) == []
+    assert extract_classes_from_source(source) == []

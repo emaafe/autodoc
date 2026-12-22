@@ -3,15 +3,23 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-import javalang
+from tree_sitter import Language, Node, Parser
+import tree_sitter_java
 
-from analyzer.models import ExtractedMethod, JavadocInfo, MethodParameter, ParameterDoc
+from analyzer.models import (
+    ExtractedMethod,
+    JavadocInfo,
+    MethodParameter,
+    ParameterDoc,
+)
 from analyzer.documentation_models import (
     DocumentedClass,
     DocumentedMethod,
     MethodReference,
 )
 
+
+_JAVA_LANGUAGE = Language(tree_sitter_java.language())
 
 _METHOD_MODIFIERS = {
     "public",
@@ -26,6 +34,175 @@ _METHOD_MODIFIERS = {
     "default",
 }
 
+_CLASS_KINDS = {
+    "class_declaration": "class",
+    "interface_declaration": "interface",
+    "enum_declaration": "enum",
+    "annotation_type_declaration": "annotation",
+    "record_declaration": "record",
+}
+
+_METHOD_TYPES = {
+    "method_declaration",
+    "constructor_declaration",
+    "compact_constructor_declaration",
+    "annotation_type_element_declaration",
+}
+
+_CONSTRUCTOR_TYPES = {
+    "constructor_declaration",
+    "compact_constructor_declaration",
+}
+
+_COMMENT_TYPES = {
+    "line_comment",
+    "block_comment",
+}
+
+_ANNOTATION_TYPES = {
+    "annotation",
+    "marker_annotation",
+}
+
+
+class JavaSyntaxError(ValueError):
+    pass
+
+
+# =========================================================
+# ANALISIS SINTACTICO
+# =========================================================
+
+
+def _parse_source(source: str) -> tuple[bytes, Node]:
+    source_bytes = source.encode("utf-8")
+
+    parser = Parser(_JAVA_LANGUAGE)
+    tree = parser.parse(source_bytes)
+
+    root = tree.root_node
+
+    if root.has_error:
+        pending = [root]
+
+        while pending:
+            node = pending.pop()
+
+            if node.is_error or node.is_missing:
+                line = node.start_point.row + 1
+                column = node.start_point.column + 1
+
+                detail = (
+                    f"Missing {node.type}"
+                    if node.is_missing
+                    else "Invalid Java syntax"
+                )
+
+                raise JavaSyntaxError(
+                    f"{detail} at line {line}, column {column}"
+                )
+
+            pending.extend(
+                reversed([
+                    child
+                    for child in node.children
+                    if child.has_error
+                    or child.is_error
+                    or child.is_missing
+                ])
+            )
+
+        raise JavaSyntaxError("Invalid Java syntax")
+
+    return source_bytes, root
+
+
+def _text(node: Node | None, source: bytes) -> str:
+    if node is None:
+        return ""
+
+    return source[node.start_byte:node.end_byte].decode("utf-8")
+
+
+def _field_text(
+    node: Node,
+    field: str,
+    source: bytes
+) -> str:
+
+    return _text(node.child_by_field_name(field), source)
+
+
+def _child(
+    node: Node,
+    node_type: str
+) -> Node | None:
+
+    return next(
+        (
+            child
+            for child in node.named_children
+            if child.type == node_type
+        ),
+        None
+    )
+
+
+def _named_children(node: Node | None) -> list[Node]:
+    if node is None:
+        return []
+
+    return [
+        child
+        for child in node.named_children
+        if child.type not in _COMMENT_TYPES
+    ]
+
+
+def _extract_javadoc(
+    node: Node,
+    source: bytes
+) -> str | None:
+
+    previous = node.prev_named_sibling
+
+    if previous is None or previous.type != "block_comment":
+        return None
+
+    raw = _text(previous, source)
+
+    if not raw.startswith("/**"):
+        return None
+
+    between = source[previous.end_byte:node.start_byte]
+
+    if between.strip():
+        return None
+
+    return raw
+
+
+def _extract_source_block(
+    node: Node,
+    source: bytes
+) -> str:
+
+    start = node.start_byte
+    end = node.end_byte
+
+    line_start = source.rfind(b"\n", 0, start) + 1
+    prefix = source[line_start:start]
+
+    if not prefix.strip():
+        start = line_start
+
+    return (
+        source[start:end]
+        .decode("utf-8")
+        .replace("\r\n", "\n")
+        .replace("\r", "\n")
+    )
+
 
 # =========================================================
 # EXTRACCION PARA VALIDACION DOCUMENTAL
@@ -33,17 +210,8 @@ _METHOD_MODIFIERS = {
 
 
 def extract_methods_from_file(file_path: str) -> list[ExtractedMethod]:
-    """
-    Extract analyzable methods from a Java file.
-
-    Current rules:
-    - include methods with body
-    - exclude constructors
-    - exclude interface methods without body
-    - include public/private/protected methods
-    """
     source = Path(file_path).read_text(encoding="utf-8")
-    return extract_methods_from_source(source=source, file_path=file_path)
+    return extract_methods_from_source(source, file_path)
 
 
 def extract_methods_from_source(
@@ -51,69 +219,89 @@ def extract_methods_from_source(
     file_path: str = "<memory>"
 ) -> list[ExtractedMethod]:
 
-    tree = javalang.parse.parse(source)
-    tokens = list(javalang.tokenizer.tokenize(source))
+    source_bytes, root = _parse_source(source)
 
-    lines = source.splitlines()
     methods: list[ExtractedMethod] = []
 
-    for class_decl in tree.types:
-        if not isinstance(
-            class_decl,
-            (
-                javalang.tree.ClassDeclaration,
-                javalang.tree.EnumDeclaration,
-            )
-        ):
+    for declaration in root.named_children:
+        if declaration.type not in {
+            "class_declaration",
+            "enum_declaration",
+        }:
             continue
 
-        class_name = class_decl.name
+        class_name = _field_text(
+            declaration,
+            "name",
+            source_bytes
+        )
 
-        for method in class_decl.methods:
-            if not _is_analyzable_method(method):
+        for method in _get_class_body(declaration):
+            if method.type != "method_declaration":
                 continue
 
-            line_start = _find_method_start_line(lines, method)
-            line_end = _find_method_end_line(tokens, method)
+            if method.child_by_field_name("body") is None:
+                continue
 
-            method_body = _extract_block_from_lines(
-                lines,
-                line_start,
-                line_end
+            method_name = _field_text(
+                method,
+                "name",
+                source_bytes
             )
 
-            javadoc_info = parse_javadoc(
-                getattr(method, "documentation", None)
+            documented_parameters = _extract_parameters(
+                method,
+                source_bytes
             )
 
             parameters = [
                 MethodParameter(
-                    name=param.name,
-                    type=_type_to_string(param.type),
+                    name=parameter["name"],
+                    type=parameter["type"].removesuffix("...")
                 )
-                for param in method.parameters
+                for parameter in documented_parameters
             ]
 
-            return_type = (
-                _type_to_string(method.return_type)
-                if method.return_type
-                else "void"
+            return_type = _extract_return_type(
+                method,
+                source_bytes
             )
 
-            extracted = ExtractedMethod(
-                file_path=file_path,
-                class_name=class_name,
-                method_name=method.name,
-                signature=_build_signature(method, return_type),
-                parameters=parameters,
-                return_type=return_type,
-                javadoc=javadoc_info,
-                method_body=method_body,
-                line_start=line_start,
-                line_end=line_end,
+            modifiers = [
+                modifier
+                for modifier in _extract_modifiers(
+                    method,
+                    source_bytes
+                )
+                if modifier in _METHOD_MODIFIERS
+            ]
+
+            signature = _build_signature(
+                method_name,
+                modifiers,
+                documented_parameters,
+                return_type
             )
 
-            methods.append(extracted)
+            methods.append(
+                ExtractedMethod(
+                    file_path=file_path,
+                    class_name=class_name,
+                    method_name=method_name,
+                    signature=signature,
+                    parameters=parameters,
+                    return_type=return_type,
+                    javadoc=parse_javadoc(
+                        _extract_javadoc(method, source_bytes)
+                    ),
+                    method_body=_extract_source_block(
+                        method,
+                        source_bytes
+                    ),
+                    line_start=method.start_point.row + 1,
+                    line_end=method.end_point.row + 1,
+                )
+            )
 
     return methods
 
@@ -124,9 +312,6 @@ def extract_methods_from_source(
 
 
 def extract_classes_from_file(file_path: str) -> list[DocumentedClass]:
-    """
-    Extract structural and documentary information from a Java file.
-    """
     source = Path(file_path).read_text(encoding="utf-8")
     return extract_classes_from_source(source, file_path)
 
@@ -136,17 +321,68 @@ def extract_classes_from_source(
     file_path: str = "<memory>"
 ) -> list[DocumentedClass]:
 
-    tree = javalang.parse.parse(source)
-    package_name = tree.package.name if tree.package else ""
+    source_bytes, root = _parse_source(source)
+
+    package_name = ""
+    imports: list[str] = []
+    static_imports: list[str] = []
+
+    for node in root.named_children:
+        if node.type == "package_declaration":
+            for child in node.named_children:
+                if child.type in {
+                    "identifier",
+                    "scoped_identifier",
+                }:
+                    package_name = _normalize_qualified_name(
+                        _text(child, source_bytes)
+                    )
+
+        elif node.type == "import_declaration":
+            name_parts = [
+                _text(child, source_bytes)
+                for child in node.named_children
+                if child.type in {
+                    "identifier",
+                    "scoped_identifier",
+                }
+            ]
+
+            if not name_parts:
+                continue
+
+            imported_name = _normalize_qualified_name(
+                name_parts[0]
+            )
+
+            if any(
+                child.type in {"asterisk", "*"}
+                for child in node.children
+            ):
+                imported_name += ".*"
+
+            if any(
+                child.type == "static"
+                for child in node.children
+            ):
+                static_imports.append(imported_name)
+            else:
+                imports.append(imported_name)
 
     classes: list[DocumentedClass] = []
 
-    for declaration in tree.types:
+    for declaration in root.named_children:
+        if declaration.type not in _CLASS_KINDS:
+            continue
+
         classes.extend(
             _extract_documented_class(
                 declaration,
+                source_bytes,
                 package_name,
-                file_path
+                file_path,
+                imports=imports,
+                static_imports=static_imports
             )
         )
 
@@ -154,23 +390,20 @@ def extract_classes_from_source(
 
 
 def _extract_documented_class(
-    declaration,
+    declaration: Node,
+    source: bytes,
     package_name: str,
     file_path: str,
-    parent_name: str = ""
+    parent_name: str = "",
+    imports: list[str] | None = None,
+    static_imports: list[str] | None = None
 ) -> list[DocumentedClass]:
 
-    supported_types = (
-        javalang.tree.ClassDeclaration,
-        javalang.tree.InterfaceDeclaration,
-        javalang.tree.EnumDeclaration,
-        javalang.tree.AnnotationDeclaration,
+    class_name = _field_text(
+        declaration,
+        "name",
+        source
     )
-
-    if not isinstance(declaration, supported_types):
-        return []
-
-    class_name = declaration.name
 
     local_name = (
         f"{parent_name}.{class_name}"
@@ -184,12 +417,29 @@ def _extract_documented_class(
 
     class_id = f"{file_path}::{qualified_name}"
 
-    modifiers = sorted(declaration.modifiers or [])
-    annotations = _extract_annotations(declaration)
+    modifiers = _extract_modifiers(declaration, source)
 
     javadoc = parse_javadoc(
-        getattr(declaration, "documentation", None)
+        _extract_javadoc(declaration, source)
     ).to_dict()
+
+    fields = _extract_class_fields(declaration, source)
+
+    extends = _extract_type_list(
+        declaration.child_by_field_name("superclass"),
+        source
+    )
+
+    if declaration.type == "interface_declaration":
+        extends = _extract_type_list(
+            _child(declaration, "extends_interfaces"),
+            source
+        )
+
+    implements = _extract_type_list(
+        declaration.child_by_field_name("interfaces"),
+        source
+    )
 
     documented_class = DocumentedClass(
         id=class_id,
@@ -197,50 +447,47 @@ def _extract_documented_class(
         qualified_name=qualified_name,
         package_name=package_name,
         file_path=file_path,
-        kind=_detect_class_kind(declaration),
+        kind=_CLASS_KINDS[declaration.type],
         visibility=_extract_visibility(modifiers),
         description=javadoc.get("description", ""),
         declared_author=javadoc.get("author", ""),
         javadoc=javadoc,
-        annotations=annotations,
+        annotations=_extract_annotations(declaration, source),
         modifiers=modifiers,
-        extends=_extract_type_list(
-            getattr(declaration, "extends", None)
-        ),
-        implements=_extract_type_list(
-            getattr(declaration, "implements", None)
-        ),
+        extends=extends,
+        implements=implements,
+        imports=list(imports or []),
+        static_imports=list(static_imports or []),
+        fields=fields,
     )
 
     body = _get_class_body(declaration)
 
     for member in body:
-        if isinstance(
-            member,
-            (
-                javalang.tree.MethodDeclaration,
-                javalang.tree.ConstructorDeclaration,
-                javalang.tree.AnnotationMethod,
-            )
-        ):
+        if member.type in _METHOD_TYPES:
             documented_class.methods.append(
                 _extract_documented_method(
                     member,
+                    source,
                     class_id,
-                    declaration
+                    declaration,
+                    fields
                 )
             )
 
     classes = [documented_class]
 
     for member in body:
-        if isinstance(member, supported_types):
+        if member.type in _CLASS_KINDS:
             classes.extend(
                 _extract_documented_class(
                     member,
+                    source,
                     package_name,
                     file_path,
-                    local_name
+                    local_name,
+                    imports=imports,
+                    static_imports=static_imports
                 )
             )
 
@@ -248,43 +495,44 @@ def _extract_documented_class(
 
 
 def _extract_documented_method(
-    method,
+    method: Node,
+    source: bytes,
     class_id: str,
-    declaration
+    declaration: Node,
+    fields: dict[str, str]
 ) -> DocumentedMethod:
 
-    is_constructor = isinstance(
-        method,
-        javalang.tree.ConstructorDeclaration
-    )
+    is_constructor = method.type in _CONSTRUCTOR_TYPES
 
-    modifiers = sorted(method.modifiers or [])
-    parameters = []
+    modifiers = _extract_modifiers(method, source)
 
-    for param in getattr(method, "parameters", []) or []:
-        param_type = _documentation_type_to_string(param.type)
+    method_name = _field_text(method, "name", source)
 
-        if getattr(param, "varargs", False):
-            param_type += "..."
+    parameters = _extract_parameters(method, source)
 
-        parameters.append({
-            "name": param.name,
-            "type": param_type
-        })
-
-    return_type = ""
-
-    if not is_constructor:
-        return_type = _documentation_type_to_string(
-            getattr(method, "return_type", None)
+    if method.type == "compact_constructor_declaration":
+        parameters = _extract_parameters(
+            declaration,
+            source
         )
 
-    signature = _build_documentation_signature(
-        method,
+    return_type = (
+        ""
+        if is_constructor
+        else _extract_return_type(method, source)
+    )
+
+    exceptions = _extract_type_list(
+        _child(method, "throws"),
+        source
+    )
+
+    signature = _build_signature(
+        method_name,
         modifiers,
         parameters,
         return_type,
-        is_constructor
+        exceptions
     )
 
     parameter_types = ",".join(
@@ -296,40 +544,42 @@ def _extract_documented_method(
 
     method_id = (
         f"{class_id}::{method_kind}:"
-        f"{method.name}({parameter_types})"
+        f"{method_name}({parameter_types})"
     )
 
     visibility = _extract_visibility(modifiers)
 
-    if isinstance(
-        declaration,
-        (
-            javalang.tree.InterfaceDeclaration,
-            javalang.tree.AnnotationDeclaration,
-        )
-    ) and visibility == "package":
+    if declaration.type in {
+        "interface_declaration",
+        "annotation_type_declaration",
+    } and visibility == "package":
         visibility = "public"
+
+    body = method.child_by_field_name("body")
 
     return DocumentedMethod(
         id=method_id,
-        name=method.name,
+        name=method_name,
         signature=signature,
         visibility=visibility,
         kind=method_kind,
         return_type=return_type,
         parameters=parameters,
         javadoc=parse_javadoc(
-            getattr(method, "documentation", None)
+            _extract_javadoc(method, source)
         ).to_dict(),
-        annotations=_extract_annotations(method),
+        annotations=_extract_annotations(method, source),
         modifiers=modifiers,
-        declared_exceptions=_extract_type_list(
-            getattr(method, "throws", None)
+        declared_exceptions=exceptions,
+        references=_extract_method_references(
+            method,
+            source,
+            fields,
+            parameters
         ),
-        references=_extract_method_references(method),
-        line_start=method.position.line if method.position else None,
-        line_end=None,
-        has_body=getattr(method, "body", None) is not None,
+        line_start=method.start_point.row + 1,
+        line_end=method.end_point.row + 1,
+        has_body=body is not None,
     )
 
 
@@ -338,26 +588,18 @@ def _extract_documented_method(
 # =========================================================
 
 
-def _get_class_body(declaration) -> list:
-    body = getattr(declaration, "body", None)
+def _get_class_body(declaration: Node) -> list[Node]:
+    body = declaration.child_by_field_name("body")
 
-    if isinstance(body, list):
-        return body
+    members: list[Node] = []
 
-    return getattr(body, "declarations", []) or []
+    for member in _named_children(body):
+        if member.type == "enum_body_declarations":
+            members.extend(_named_children(member))
+        else:
+            members.append(member)
 
-
-def _detect_class_kind(declaration) -> str:
-    if isinstance(declaration, javalang.tree.InterfaceDeclaration):
-        return "interface"
-
-    if isinstance(declaration, javalang.tree.EnumDeclaration):
-        return "enum"
-
-    if isinstance(declaration, javalang.tree.AnnotationDeclaration):
-        return "annotation"
-
-    return "class"
+    return members
 
 
 def _extract_visibility(modifiers: list[str]) -> str:
@@ -368,80 +610,248 @@ def _extract_visibility(modifiers: list[str]) -> str:
     return "package"
 
 
-def _extract_annotations(node) -> list[str]:
-    return [
-        annotation.name
-        for annotation in getattr(node, "annotations", []) or []
-    ]
+def _extract_modifiers(
+    node: Node,
+    source: bytes
+) -> list[str]:
 
+    modifiers = _child(node, "modifiers")
 
-def _extract_type_list(value) -> list[str]:
-    if value is None:
+    if modifiers is None:
         return []
 
-    if not isinstance(value, list):
-        value = [value]
+    return sorted({
+        _text(child, source)
+        for child in modifiers.children
+        if child.type not in _ANNOTATION_TYPES
+        and child.type not in _COMMENT_TYPES
+    })
+
+
+def _extract_annotations(
+    node: Node,
+    source: bytes
+) -> list[str]:
+
+    modifiers = _child(node, "modifiers")
 
     return [
-        _documentation_type_to_string(item)
-        for item in value
+        _field_text(annotation, "name", source)
+        for annotation in _named_children(modifiers)
+        if annotation.type in _ANNOTATION_TYPES
     ]
 
 
-def _documentation_type_to_string(type_node) -> str:
-    if type_node is None:
+def _normalize_qualified_name(value: str) -> str:
+    return re.sub(r"\s*\.\s*", ".", value.strip())
+
+
+def _normalize_type(value: str) -> str:
+    value = re.sub(r"\s+", " ", value.strip())
+    value = re.sub(r"\s*\.\s*", ".", value)
+    value = re.sub(r"\s*<\s*", "<", value)
+    value = re.sub(r"\s*>\s*", ">", value)
+    value = re.sub(r"\s*,\s*", ", ", value)
+    value = re.sub(r"\s*\[\s*\]", "[]", value)
+
+    return value
+
+
+def _documentation_type_to_string(
+    node: Node | None,
+    source: bytes
+) -> str:
+
+    if node is None:
         return "void"
 
-    if isinstance(type_node, str):
-        return type_node
+    if node.type == "annotated_type":
+        children = [
+            child
+            for child in _named_children(node)
+            if child.type not in _ANNOTATION_TYPES
+        ]
 
-    name = getattr(type_node, "name", None)
+        if children:
+            return _documentation_type_to_string(
+                children[-1],
+                source
+            )
 
-    if not name:
-        return str(type_node)
+    if node.type == "array_type":
+        element = node.child_by_field_name("element")
+        dimensions = node.child_by_field_name("dimensions")
 
-    arguments = getattr(type_node, "arguments", None)
+        return (
+            _documentation_type_to_string(element, source)
+            + "[]" * _count_dimensions(dimensions)
+        )
 
-    if arguments:
-        parts = []
+    if node.type == "generic_type":
+        children = _named_children(node)
 
-        for argument in arguments:
-            argument_type = getattr(argument, "type", None)
-            pattern = getattr(argument, "pattern_type", None)
+        if len(children) >= 2:
+            base = _documentation_type_to_string(
+                children[0],
+                source
+            )
 
-            if argument_type is None:
-                parts.append("?")
-            else:
-                text = _documentation_type_to_string(argument_type)
+            arguments = _child(node, "type_arguments")
 
-                if pattern in ("extends", "super"):
-                    text = f"? {pattern} {text}"
+            if arguments is not None:
+                parts = [
+                    _documentation_type_to_string(
+                        argument,
+                        source
+                    )
+                    for argument in _named_children(arguments)
+                ]
 
-                parts.append(text)
+                return f"{base}<{', '.join(parts)}>"
 
-        name += f"<{', '.join(parts)}>"
-
-    sub_type = getattr(type_node, "sub_type", None)
-
-    if sub_type is not None:
-        name += "." + _documentation_type_to_string(sub_type)
-
-    dimensions = getattr(type_node, "dimensions", None) or []
-
-    return name + "[]" * len(dimensions)
+    return _normalize_type(_text(node, source))
 
 
-def _build_documentation_signature(
-    method,
+def _extract_type_list(
+    node: Node | None,
+    source: bytes
+) -> list[str]:
+
+    if node is None:
+        return []
+
+    result: list[str] = []
+
+    for child in _named_children(node):
+        if child.type == "type_list":
+            result.extend(
+                _extract_type_list(child, source)
+            )
+        else:
+            result.append(
+                _documentation_type_to_string(
+                    child,
+                    source
+                )
+            )
+
+    return result
+
+
+def _count_dimensions(node: Node | None) -> int:
+    if node is None:
+        return 0
+
+    return sum(
+        child.type == "["
+        for child in node.children
+    )
+
+
+def _extract_return_type(
+    method: Node,
+    source: bytes
+) -> str:
+
+    return_type = _documentation_type_to_string(
+        method.child_by_field_name("type"),
+        source
+    )
+
+    dimensions = method.child_by_field_name("dimensions")
+
+    return return_type + "[]" * _count_dimensions(dimensions)
+
+
+def _extract_parameters(
+    method: Node,
+    source: bytes
+) -> list[dict[str, str]]:
+
+    parameters = method.child_by_field_name("parameters")
+
+    return _parse_parameters(parameters, source)
+
+
+def _parse_parameters(
+    parameters: Node | None,
+    source: bytes
+) -> list[dict[str, str]]:
+
+    result: list[dict[str, str]] = []
+
+    for parameter in _named_children(parameters):
+        if parameter.type == "formal_parameter":
+            name = _field_text(parameter, "name", source)
+
+            parameter_type = _documentation_type_to_string(
+                parameter.child_by_field_name("type"),
+                source
+            )
+
+            parameter_type += "[]" * _count_dimensions(
+                parameter.child_by_field_name("dimensions")
+            )
+
+        elif parameter.type == "spread_parameter":
+            declarator = _child(
+                parameter,
+                "variable_declarator"
+            )
+
+            if declarator is None:
+                continue
+
+            name = _field_text(
+                declarator,
+                "name",
+                source
+            )
+
+            type_node = parameter.child_by_field_name("type")
+
+            if type_node is None:
+                type_node = next(
+                    (
+                        child
+                        for child in _named_children(parameter)
+                        if child.type not in {
+                            "modifiers",
+                            "variable_declarator",
+                            *_ANNOTATION_TYPES,
+                        }
+                    ),
+                    None
+                )
+
+            parameter_type = (
+                _documentation_type_to_string(type_node, source)
+                + "..."
+            )
+
+        else:
+            continue
+
+        if name:
+            result.append({
+                "name": name,
+                "type": parameter_type,
+            })
+
+    return result
+
+
+def _build_signature(
+    method_name: str,
     modifiers: list[str],
-    parameters: list[dict],
+    parameters: list[dict[str, str]],
     return_type: str,
-    is_constructor: bool
+    exceptions: list[str] | None = None
 ) -> str:
 
     parts = list(modifiers)
 
-    if not is_constructor:
+    if return_type:
         parts.append(return_type)
 
     params = ", ".join(
@@ -449,11 +859,7 @@ def _build_documentation_signature(
         for parameter in parameters
     )
 
-    parts.append(f"{method.name}({params})")
-
-    exceptions = _extract_type_list(
-        getattr(method, "throws", None)
-    )
+    parts.append(f"{method_name}({params})")
 
     if exceptions:
         parts.append(f"throws {', '.join(exceptions)}")
@@ -461,116 +867,614 @@ def _build_documentation_signature(
     return " ".join(parts)
 
 
-def _extract_method_references(method) -> list[MethodReference]:
-    references: list[MethodReference] = []
+# =========================================================
+# EXTRACCION DE ATRIBUTOS Y TIPOS
+# =========================================================
 
-    if getattr(method, "body", None) is None:
-        return references
 
-    invocation_types = (
-        javalang.tree.MethodInvocation,
-        javalang.tree.SuperMethodInvocation,
-    )
+def _extract_class_fields(
+    declaration: Node,
+    source: bytes
+) -> dict[str, str]:
 
-    parameter_types = {
-        param.name: _documentation_type_to_string(param.type)
-        for param in getattr(method, "parameters", []) or []
+    fields: dict[str, str] = {}
+
+    if declaration.type == "record_declaration":
+        for parameter in _extract_parameters(declaration, source):
+            fields[parameter["name"]] = (
+                parameter["type"].replace("...", "[]")
+            )
+
+    for member in _get_class_body(declaration):
+        if member.type not in {
+            "field_declaration",
+            "constant_declaration",
+        }:
+            continue
+
+        declared_type = _documentation_type_to_string(
+            member.child_by_field_name("type"),
+            source
+        )
+
+        for variable in member.children_by_field_name("declarator"):
+            name = _field_text(variable, "name", source)
+
+            dimensions = variable.child_by_field_name("dimensions")
+
+            fields[name] = (
+                declared_type
+                + "[]" * _count_dimensions(dimensions)
+            )
+
+    return fields
+
+
+def _extract_parameter_types(
+    parameters: list[dict[str, str]]
+) -> dict[str, str]:
+
+    return {
+        parameter["name"]: parameter["type"].replace("...", "[]")
+        for parameter in parameters
     }
 
-    for path, node in method:
-        if not isinstance(node, invocation_types):
-            continue
 
-        if any(
-            isinstance(
-                parent,
-                (
-                    javalang.tree.TypeDeclaration,
-                    javalang.tree.MethodDeclaration,
-                    javalang.tree.ConstructorDeclaration,
-                    javalang.tree.ClassCreator,
+# =========================================================
+# EXTRACCION DE REFERENCIAS ENTRE METODOS
+# =========================================================
+
+
+def _extract_method_references(
+    method: Node,
+    source: bytes,
+    fields: dict[str, str] | None = None,
+    parameters: list[dict[str, str]] | None = None
+) -> list[MethodReference]:
+
+    references: list[MethodReference] = []
+
+    body = method.child_by_field_name("body")
+
+    if body is None:
+        return references
+
+    fields = fields or {}
+
+    if parameters is None:
+        parameters = _extract_parameters(method, source)
+
+    scopes = [_extract_parameter_types(parameters)]
+
+    def visible_types() -> dict[str, str]:
+        result = dict(fields)
+
+        for scope in scopes:
+            result.update(scope)
+
+        return result
+
+    def visit_children(node: Node) -> None:
+        for child in _named_children(node):
+            visit(child)
+
+    def visit_scope(node: Node) -> None:
+        scopes.append({})
+
+        try:
+            visit_children(node)
+        finally:
+            scopes.pop()
+
+    def visit_declaration(node: Node) -> None:
+        declared_type = _documentation_type_to_string(
+            node.child_by_field_name("type"),
+            source
+        )
+
+        for variable in node.children_by_field_name("declarator"):
+            name = _field_text(variable, "name", source)
+            initializer = variable.child_by_field_name("value")
+
+            variable_type = (
+                declared_type
+                + "[]" * _count_dimensions(
+                    variable.child_by_field_name("dimensions")
                 )
             )
-            and parent is not method
-            for parent in path
+
+            if declared_type == "var":
+                variable_type = _infer_argument_type(
+                    initializer,
+                    source,
+                    visible_types(),
+                    fields
+                )
+
+            scopes[-1][name] = variable_type
+
+            visit(initializer)
+
+    def visit_resource(node: Node) -> None:
+        name = _field_text(node, "name", source)
+        type_node = node.child_by_field_name("type")
+        value = node.child_by_field_name("value")
+
+        if name and type_node is not None:
+            declared_type = _documentation_type_to_string(
+                type_node,
+                source
+            )
+
+            if declared_type == "var":
+                declared_type = _infer_argument_type(
+                    value,
+                    source,
+                    visible_types(),
+                    fields
+                )
+
+            scopes[-1][name] = declared_type
+
+            visit(value)
+        else:
+            visit_children(node)
+
+    def visit_enhanced_for(node: Node) -> None:
+        visit(node.child_by_field_name("value"))
+
+        scopes.append({})
+
+        try:
+            name = _field_text(node, "name", source)
+
+            declared_type = _documentation_type_to_string(
+                node.child_by_field_name("type"),
+                source
+            )
+
+            if declared_type == "var":
+                declared_type = ""
+
+            declared_type += "[]" * _count_dimensions(
+                node.child_by_field_name("dimensions")
+            )
+
+            if name:
+                scopes[-1][name] = declared_type
+
+            visit(node.child_by_field_name("body"))
+        finally:
+            scopes.pop()
+
+    def visit_catch(node: Node) -> None:
+        scopes.append({})
+
+        try:
+            parameter = _child(
+                node,
+                "catch_formal_parameter"
+            )
+
+            if parameter is not None:
+                name = _field_text(
+                    parameter,
+                    "name",
+                    source
+                )
+
+                catch_type = _child(parameter, "catch_type")
+
+                exception_types = _named_children(catch_type)
+
+                scopes[-1][name] = (
+                    _documentation_type_to_string(
+                        exception_types[0],
+                        source
+                    )
+                    if len(exception_types) == 1
+                    else ""
+                )
+
+            visit(node.child_by_field_name("body"))
+        finally:
+            scopes.pop()
+
+    def visit_try(node: Node) -> None:
+        scopes.append({})
+
+        try:
+            resources = node.child_by_field_name("resources")
+
+            if resources is None:
+                resources = _child(
+                    node,
+                    "resource_specification"
+                )
+
+            visit(resources)
+            visit(node.child_by_field_name("body"))
+        finally:
+            scopes.pop()
+
+        for child in _named_children(node):
+            if child.type in {
+                "catch_clause",
+                "finally_clause",
+            }:
+                visit(child)
+
+    def visit_lambda(node: Node) -> None:
+        scopes.append({})
+
+        try:
+            lambda_parameters = node.child_by_field_name(
+                "parameters"
+            )
+
+            if lambda_parameters is not None:
+                if lambda_parameters.type == "identifier":
+                    scopes[-1][
+                        _text(lambda_parameters, source)
+                    ] = ""
+
+                elif lambda_parameters.type == "inferred_parameters":
+                    for parameter in _named_children(
+                        lambda_parameters
+                    ):
+                        if parameter.type == "identifier":
+                            scopes[-1][
+                                _text(parameter, source)
+                            ] = ""
+
+                else:
+                    for parameter in _parse_parameters(
+                        lambda_parameters,
+                        source
+                    ):
+                        parameter_type = parameter["type"]
+
+                        if parameter_type == "var":
+                            parameter_type = ""
+
+                        scopes[-1][parameter["name"]] = (
+                            parameter_type.replace("...", "[]")
+                        )
+
+            visit(node.child_by_field_name("body"))
+        finally:
+            scopes.pop()
+
+    def visit_invocation(node: Node) -> None:
+        object_node = node.child_by_field_name("object")
+
+        qualifier = _extract_qualifier(
+            object_node,
+            source
+        )
+
+        if any(
+            child.type == "super"
+            for child in node.children
         ):
-            continue
-
-        qualifier = getattr(node, "qualifier", "") or ""
-
-        if isinstance(node, javalang.tree.SuperMethodInvocation):
             qualifier = "super"
 
-        # Selector invocations can belong to chained expressions.
-        # Do not interpret them as calls to the current class.
-        if any(
-            isinstance(parent, javalang.tree.Primary)
-            and node in (getattr(parent, "selectors", None) or [])
-            for parent in path
-        ):
-            qualifier = "<expression>"
+        if object_node is not None:
+            visit(object_node)
 
-        arguments = getattr(node, "arguments", []) or []
+        variables = visible_types()
+
+        qualifier_type, qualifier_kind = _infer_qualifier_type(
+            qualifier,
+            variables,
+            fields
+        )
+
+        arguments = _named_children(
+            node.child_by_field_name("arguments")
+        )
 
         references.append(
             MethodReference(
-                name=node.member,
+                name=_field_text(node, "name", source),
                 qualifier=qualifier,
+                qualifier_type=qualifier_type,
+                qualifier_kind=qualifier_kind,
                 argument_count=len(arguments),
                 argument_types=[
-                    _infer_argument_type(argument, parameter_types)
+                    _infer_argument_type(
+                        argument,
+                        source,
+                        variables,
+                        fields
+                    )
                     for argument in arguments
                 ],
             )
         )
 
+        for argument in arguments:
+            visit(argument)
+
+    def visit_switch_rule(node: Node) -> None:
+        scopes.append({})
+
+        try:
+            visit_children(node)
+        finally:
+            scopes.pop()
+
+    def visit_pattern(node: Node) -> None:
+        # Pattern matching introduces flow-dependent scopes.
+        # Do not infer a type without sufficient evidence.
+        name = _field_text(node, "name", source)
+
+        if name:
+            scopes[-1][name] = ""
+
+    def visit(node: Node | None) -> None:
+        if node is None:
+            return
+
+        node_type = node.type
+
+        if (
+            node_type in _CLASS_KINDS
+            or node_type in _METHOD_TYPES
+            or node_type in _COMMENT_TYPES
+            or node_type in _ANNOTATION_TYPES
+        ):
+            return
+
+        if node_type in {
+            "class_body",
+            "enum_body",
+            "interface_body",
+            "annotation_type_body",
+        }:
+            return
+
+        if node_type in {
+            "block",
+            "constructor_body",
+            "for_statement",
+            "switch_block",
+        }:
+            visit_scope(node)
+            return
+
+        if node_type == "local_variable_declaration":
+            visit_declaration(node)
+            return
+
+        if node_type == "resource":
+            visit_resource(node)
+            return
+
+        if node_type == "enhanced_for_statement":
+            visit_enhanced_for(node)
+            return
+
+        if node_type == "catch_clause":
+            visit_catch(node)
+            return
+
+        if node_type in {
+            "try_statement",
+            "try_with_resources_statement",
+        }:
+            visit_try(node)
+            return
+
+        if node_type == "lambda_expression":
+            visit_lambda(node)
+            return
+
+        if node_type == "method_invocation":
+            visit_invocation(node)
+            return
+
+        if node_type == "switch_rule":
+            visit_switch_rule(node)
+            return
+
+        if node_type in {
+            "type_pattern",
+            "record_pattern",
+        }:
+            visit_pattern(node)
+            return
+
+        visit_children(node)
+
+    visit(body)
+
     return references
 
 
-def _infer_argument_type(
-    argument,
-    parameter_types: dict[str, str]
+def _extract_qualifier(
+    node: Node | None,
+    source: bytes
 ) -> str:
 
-    if isinstance(argument, javalang.tree.Literal):
-        value = argument.value
+    if node is None:
+        return ""
 
-        if value in ("true", "false"):
-            return "boolean"
+    if node.type in {
+        "identifier",
+        "scoped_identifier",
+        "this",
+        "super",
+    }:
+        return _normalize_qualified_name(
+            _text(node, source)
+        )
 
-        if value == "null":
-            return ""
+    if node.type == "field_access":
+        object_node = node.child_by_field_name("object")
 
-        if value.startswith('"'):
-            return "String"
+        qualifier = _extract_qualifier(
+            object_node,
+            source
+        )
 
-        if value.startswith("'"):
-            return "char"
+        if qualifier == "<expression>":
+            return qualifier
 
-        normalized = value.replace("_", "")
+        field_name = _field_text(node, "field", source)
 
-        if re.fullmatch(r"[0-9]+[lL]", normalized):
-            return "long"
+        if qualifier and field_name:
+            return f"{qualifier}.{field_name}"
 
-        if re.fullmatch(r"[0-9]+", normalized):
-            return "int"
+    return "<expression>"
 
-        if re.fullmatch(
-            r"(?:\d+\.\d*|\.\d+|\d+)[fF]",
-            normalized
-        ):
-            return "float"
 
-        if re.fullmatch(
-            r"(?:\d+\.\d*|\.\d+)(?:[dD])?",
-            normalized
-        ):
-            return "double"
+def _infer_qualifier_type(
+    qualifier: str,
+    variables: dict[str, str],
+    fields: dict[str, str]
+) -> tuple[str, str]:
 
-    if isinstance(argument, javalang.tree.Cast):
-        return _documentation_type_to_string(argument.type)
+    if qualifier in ("", "this"):
+        return "", "current"
 
-    # Other expressions require additional type resolution.
+    if qualifier == "super":
+        return "", "super"
+
+    if qualifier == "<expression>":
+        return "", "expression"
+
+    if qualifier in variables:
+        return variables[qualifier], "instance"
+
+    if qualifier.startswith("this."):
+        field_name = qualifier[5:]
+
+        if field_name in fields:
+            return fields[field_name], "instance"
+
+    # A qualified name can identify a class, an inherited
+    # field or an external object. Do not assume its type.
+    return "", "unknown"
+
+
+def _infer_argument_type(
+    argument: Node | None,
+    source: bytes,
+    variables: dict[str, str],
+    fields: dict[str, str] | None = None
+) -> str:
+
+    if argument is None:
+        return ""
+
+    fields = fields or {}
+
+    node_type = argument.type
+
+    if node_type == "identifier":
+        return variables.get(
+            _text(argument, source),
+            ""
+        )
+
+    if node_type == "field_access":
+        object_node = argument.child_by_field_name("object")
+
+        if object_node is not None and object_node.type == "this":
+            field_name = _field_text(
+                argument,
+                "field",
+                source
+            )
+
+            return fields.get(field_name, "")
+
+        return ""
+
+    if node_type in {"true", "false", "boolean_literal"}:
+        return "boolean"
+
+    if node_type == "null_literal":
+        return ""
+
+    if node_type in {"string_literal", "text_block"}:
+        return "String"
+
+    if node_type == "character_literal":
+        return "char"
+
+    if node_type in {
+        "decimal_integer_literal",
+        "hex_integer_literal",
+        "octal_integer_literal",
+        "binary_integer_literal",
+    }:
+        value = _text(argument, source)
+
+        return "long" if value.endswith(("l", "L")) else "int"
+
+    if node_type in {
+        "decimal_floating_point_literal",
+        "hex_floating_point_literal",
+    }:
+        value = _text(argument, source)
+
+        return "float" if value.endswith(("f", "F")) else "double"
+
+    if node_type == "cast_expression":
+        type_node = argument.child_by_field_name("type")
+
+        if type_node is not None:
+            return _documentation_type_to_string(
+                type_node,
+                source
+            )
+
+        return ""
+
+    if node_type == "object_creation_expression":
+        type_node = argument.child_by_field_name("type")
+
+        if type_node is not None:
+            return _documentation_type_to_string(
+                type_node,
+                source
+            )
+
+        return ""
+
+    if node_type == "array_creation_expression":
+        type_node = argument.child_by_field_name("type")
+
+        declared_type = _documentation_type_to_string(
+            type_node,
+            source
+        )
+
+        dimensions = 0
+
+        for child in argument.named_children:
+            if child.type in {
+                "dimensions",
+                "dimensions_expr",
+            }:
+                dimensions += _count_dimensions(child)
+
+        return declared_type + "[]" * dimensions
+
+    if node_type == "parenthesized_expression":
+        children = _named_children(argument)
+
+        if len(children) == 1:
+            return _infer_argument_type(
+                children[0],
+                source,
+                variables,
+                fields
+            )
+
+    # Complex expressions require additional type resolution.
     return ""
 
 
@@ -628,7 +1532,12 @@ def parse_javadoc(raw_javadoc: str | None) -> JavadocInfo:
             return
 
         if current_tag == "param" and current_param_name:
-            params.append(ParameterDoc(name=current_param_name, description=text))
+            params.append(
+                ParameterDoc(
+                    name=current_param_name,
+                    description=text
+                )
+            )
 
         elif current_tag == "return":
             return_value = text
@@ -657,10 +1566,13 @@ def parse_javadoc(raw_javadoc: str | None) -> JavadocInfo:
 
         if line.startswith("@param"):
             flush()
+
             match = re.match(r"@param\s+(\w+)\s*(.*)", line)
+
             current_tag = "param"
             current_param_name = match.group(1) if match else None
             current_buffer = [match.group(2)] if match and match.group(2) else []
+
             continue
 
         if line.startswith("@return"):
@@ -679,11 +1591,13 @@ def parse_javadoc(raw_javadoc: str | None) -> JavadocInfo:
 
         if match:
             flush()
+
             tag_name = match.group(1)
             content = match.group(2)
 
             current_tag = tag_name
             current_buffer = [content] if content else []
+
             continue
 
         current_buffer.append(line)
@@ -702,171 +1616,6 @@ def parse_javadoc(raw_javadoc: str | None) -> JavadocInfo:
     jd.extra_tags = tags
 
     return jd
-
-
-# =========================================================
-# HELPERS DE VALIDACION
-# =========================================================
-
-
-def _is_analyzable_method(method: javalang.tree.MethodDeclaration) -> bool:
-    if method.body is None:
-        return False
-
-    return True
-
-
-def _find_method_start_line(
-    lines: list[str],
-    method: javalang.tree.MethodDeclaration
-) -> int:
-    """
-    Finds the first line of the method declaration,
-    including annotations.
-    """
-
-    if method.position is None:
-        raise ValueError(
-            f"Missing source position for method: {method.name}"
-        )
-
-    start_line = method.position.line
-
-    for annotation in method.annotations or []:
-        if annotation.position is not None:
-            start_line = min(
-                start_line,
-                annotation.position.line
-            )
-
-    # Include modifiers placed on preceding lines.
-
-    index = start_line - 2
-
-    while index >= 0:
-        previous = lines[index].strip()
-
-        if previous and all(
-            part in _METHOD_MODIFIERS
-            for part in previous.split()
-        ):
-            start_line = index + 1
-            index -= 1
-            continue
-
-        break
-
-    return start_line
-
-
-def _find_method_end_line(
-    tokens: list,
-    method: javalang.tree.MethodDeclaration
-) -> int:
-    """
-    Finds the closing brace of a Java method using
-    lexical tokens instead of raw characters.
-    """
-
-    if method.position is None:
-        raise ValueError(
-            f"Missing source position for method: {method.name}"
-        )
-
-    method_position = (
-        method.position.line,
-        method.position.column,
-    )
-
-    brace_count = 0
-    parenthesis_count = 0
-    started = False
-
-    for token in tokens:
-        if token.position is None:
-            continue
-
-        token_position = (
-            token.position.line,
-            token.position.column,
-        )
-
-        if token_position < method_position:
-            continue
-
-        if not isinstance(
-            token,
-            javalang.tokenizer.Separator
-        ):
-            continue
-
-        value = token.value
-
-        if not started:
-            if value == "(":
-                parenthesis_count += 1
-
-            elif value == ")":
-                parenthesis_count -= 1
-
-            elif value == "{" and parenthesis_count == 0:
-                started = True
-                brace_count = 1
-
-            continue
-
-        if value == "{":
-            brace_count += 1
-
-        elif value == "}":
-            brace_count -= 1
-
-            if brace_count == 0:
-                return token.position.line
-
-    raise ValueError(
-        f"Could not determine method end: {method.name}"
-    )
-
-
-def _extract_block_from_lines(
-    lines: list[str],
-    start_line: int,
-    end_line: int
-) -> str:
-    return "\n".join(lines[start_line - 1 : end_line])
-
-
-def _extract_javadoc_before_line(
-    lines: list[str],
-    start_line: int
-) -> str | None:
-    """
-    Extract the Javadoc block immediately preceding the method, ignoring annotations
-    and blank lines between the Javadoc and the method.
-    """
-    idx = start_line - 2
-
-    while idx >= 0 and not lines[idx].strip():
-        idx -= 1
-
-    while idx >= 0 and lines[idx].strip().startswith("@"):
-        idx -= 1
-
-    if idx < 0 or "*/" not in lines[idx]:
-        return None
-
-    end_idx = idx
-
-    while idx >= 0 and "/**" not in lines[idx]:
-        idx -= 1
-
-    if idx < 0:
-        return None
-
-    start_idx = idx
-
-    return "\n".join(lines[start_idx : end_idx + 1])
 
 
 def _clean_javadoc_lines(raw_javadoc: str) -> list[str]:
@@ -889,64 +1638,3 @@ def _clean_javadoc_lines(raw_javadoc: str) -> list[str]:
         result.append(stripped)
 
     return result
-
-
-def _type_to_string(type_node: object | None) -> str:
-    if type_node is None:
-        return "void"
-
-    if isinstance(type_node, str):
-        return type_node
-
-    name = getattr(type_node, "name", None)
-
-    if not name:
-        return str(type_node)
-
-    dimensions = getattr(type_node, "dimensions", None) or []
-    suffix = "[]" * len(dimensions)
-
-    arguments = getattr(type_node, "arguments", None)
-
-    if arguments:
-        parts = []
-
-        for arg in arguments:
-            arg_type = getattr(arg, "type", None)
-
-            if arg_type is not None:
-                parts.append(_type_to_string(arg_type))
-            else:
-                parts.append(str(arg))
-
-        return f"{name}<{', '.join(parts)}>{suffix}"
-
-    return f"{name}{suffix}"
-
-
-def _build_signature(
-    method: javalang.tree.MethodDeclaration,
-    return_type: str
-) -> str:
-    modifiers = sorted(method.modifiers.intersection(_METHOD_MODIFIERS))
-    modifiers_part = " ".join(modifiers)
-
-    params = []
-
-    for param in method.parameters:
-        param_type = _type_to_string(param.type)
-
-        if getattr(param, "varargs", False):
-            param_type = f"{param_type}..."
-
-        params.append(f"{param_type} {param.name}")
-
-    signature_parts = []
-
-    if modifiers_part:
-        signature_parts.append(modifiers_part)
-
-    signature_parts.append(return_type)
-    signature_parts.append(f"{method.name}({', '.join(params)})")
-
-    return " ".join(signature_parts)

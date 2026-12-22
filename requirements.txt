@@ -1,6 +1,7 @@
 requests==2.32.3
 pytest==8.3.5
-javalang==0.13.0
+tree-sitter==0.25.2
+tree-sitter-java==0.23.5
 pyyaml==6.0.2
 google-generativeai>=0.8.0
 reportlab==4.0.9

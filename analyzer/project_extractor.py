@@ -3,14 +3,15 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-import javalang
-
 from analyzer.config import JAVA_EXTENSION, TEST_SOURCE_PREFIX
 from analyzer.documentation_models import (
     DocumentedClass,
     DocumentedPackage,
 )
-from analyzer.java_extractor import extract_classes_from_file
+from analyzer.java_extractor import (
+    JavaSyntaxError,
+    extract_classes_from_file,
+)
 
 
 _EXCLUDED_DIRECTORIES = {
@@ -162,17 +163,12 @@ def extract_project_classes(
                 classes.append(documented_class)
 
         except (
-            javalang.parser.JavaSyntaxError,
-            javalang.tokenizer.LexerError,
+            JavaSyntaxError,
             UnicodeError,
             OSError
         ) as error:
 
-            detail = str(error) or getattr(
-                error,
-                "description",
-                ""
-            ) or type(error).__name__
+            detail = str(error) or type(error).__name__
 
             warnings.append(
                 f"Could not extract {relative_path}: {detail}"
