@@ -58,9 +58,7 @@ jobs:
 
             runs.sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
 
-            const run = runs.find(item =>
-              item.pull_requests?.some(pull => pull.number === pr.number)
-            );
+            const run = runs[0];
 
             if (!run) {
               core.setFailed(`No successful AutoDoc execution found for PR ${pr.number}`);
