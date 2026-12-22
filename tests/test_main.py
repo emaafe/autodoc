@@ -1,4 +1,3 @@
-
 import json
 from pathlib import Path
 from unittest.mock import Mock
@@ -13,7 +12,7 @@ def environment(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
 
-    validation = Mock()
+    validation = Mock(return_value=[])
 
     documentation = Mock(return_value={
         "pdf_status": "generated",
@@ -250,9 +249,74 @@ def test_validation_without_methods(tmp_path, monkeypatch):
     monkeypatch.setattr(autodoc_main, "evaluate_with_ai", ai)
     monkeypatch.setattr(autodoc_main, "post_comment", comment)
 
-    autodoc_main.run_validation()
+    results = autodoc_main.run_validation()
 
+    assert results == []
     assert read_json(tmp_path / "reports/output.json") == []
 
     ai.assert_not_called()
     comment.assert_not_called()
+
+
+# -------------------------
+# Generacion segun validacion
+# -------------------------
+
+@pytest.mark.parametrize("statuses", [
+    ["FAIL"],
+    ["PASS", "FAIL"],
+    ["NEEDS REVIEW", "FAIL"],
+    ["PASS", "NEEDS REVIEW", "FAIL"],
+    ["FAIL", "FAIL"],
+])
+def test_documentation_skipped_on_fail(environment, statuses):
+    root = environment["root"]
+
+    create_file(root, "src/main/java/Service.java")
+
+    environment["validation"].return_value = [
+        {"final_status": status}
+        for status in statuses
+    ]
+
+    autodoc_main.main()
+
+    environment["validation"].assert_called_once()
+    environment["documentation"].assert_not_called()
+
+    assert read_json(root / "reports/execution.json") == {
+        "pdf_status": "skipped",
+        "html_status": "skipped",
+    }
+
+    assert not (root / "reports/output.pdf").exists()
+    assert not (root / "docs/index.html").exists()
+
+
+@pytest.mark.parametrize("statuses", [
+    ["PASS"],
+    ["PASS", "PASS"],
+    ["NEEDS REVIEW"],
+    ["PASS", "NEEDS REVIEW"],
+    ["NEEDS REVIEW", "NEEDS REVIEW"],
+    [],
+])
+def test_documentation_allowed_without_fail(environment, statuses):
+    root = environment["root"]
+
+    create_file(root, "src/main/java/Service.java")
+
+    environment["validation"].return_value = [
+        {"final_status": status}
+        for status in statuses
+    ]
+
+    autodoc_main.main()
+
+    environment["validation"].assert_called_once()
+    environment["documentation"].assert_called_once()
+
+    assert read_json(root / "reports/execution.json") == {
+        "pdf_status": "generated",
+        "html_status": "generated",
+    }

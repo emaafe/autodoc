@@ -43,7 +43,7 @@ _CUSTOM_DOCUMENTATION_POLICY = Path(
 # Validacion documental
 # -------------------------
 
-def run_validation() -> None:
+def run_validation() -> list[dict]:
     files = get_analyzable_files()
     all_results = []
 
@@ -80,6 +80,8 @@ def run_validation() -> None:
         post_comment()
     else:
         print("No applicable Java methods found in the pull request.")
+
+    return all_results
 
 
 # -------------------------
@@ -230,7 +232,17 @@ def main() -> None:
 
         return
 
-    run_validation()
+    validation_results = run_validation()
+
+    if any(entry["final_status"] == "FAIL" for entry in validation_results):
+        print("Documentation generation skipped due to validation failures.")
+
+        _publish_documentation_outputs({
+            "pdf_status": "skipped",
+            "html_status": "skipped",
+        })
+
+        return
 
     documentation_results = run_documentation()
 
