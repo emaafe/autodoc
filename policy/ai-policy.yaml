@@ -1,6 +1,6 @@
-
 ai:
   provider: deepseek
+  language: ES
 
   settings:
     temperature: 0

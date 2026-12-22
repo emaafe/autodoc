@@ -1,10 +1,18 @@
-
 from __future__ import annotations
 
 from typing import Any
 
 
-def build_prompt(method: dict[str, Any]) -> str:
+_LANGUAGES = {
+    "ES": "Spanish",
+    "EN": "English",
+}
+
+
+def build_prompt(method: dict[str, Any], language: str = "ES") -> str:
+    if language not in _LANGUAGES:
+        raise ValueError(f"Unsupported AI language: {language}")
+
     jd = method["javadoc"]
 
     description = jd["description"] or "No description"
@@ -23,7 +31,7 @@ CONSISTENT
 INCONSISTENT: <short explanation>
 UNCERTAIN: <short explanation>
 
-Do not add extra text. Do not explain unless required.
+No extra text. Explain briefly in {_LANGUAGES[language]} only when required.
 Evaluate only the provided documentation. Do not penalize missing tags.
 If the available code is insufficient to verify a documented claim,
 return UNCERTAIN rather than assuming an inconsistency.

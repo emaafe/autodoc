@@ -1,4 +1,3 @@
-
 from __future__ import annotations
 
 from copy import deepcopy
@@ -17,6 +16,11 @@ import yaml
 _SUPPORTED_PROVIDERS = {
     "gemini",
     "deepseek",
+}
+
+_SUPPORTED_LANGUAGES = {
+    "ES",
+    "EN",
 }
 
 _CUSTOM_POLICY_PATH = Path(
@@ -185,6 +189,16 @@ def _validate_policy(
             f"Unsupported AI provider: {provider}"
         )
 
+    language = ai.get("language")
+
+    if (
+        not isinstance(language, str)
+        or language not in _SUPPORTED_LANGUAGES
+    ):
+        raise ValueError(
+            f"Unsupported AI language: {language}. Expected ES or EN."
+        )
+
     settings = ai.get("settings")
 
     if not isinstance(settings, dict):
@@ -279,6 +293,7 @@ def get_ai_config(
 
     return {
         "provider": provider,
+        "language": ai["language"],
         **settings,
         **provider_config,
     }

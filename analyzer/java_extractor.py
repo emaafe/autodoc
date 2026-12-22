@@ -1,4 +1,3 @@
-
 from __future__ import annotations
 
 import re
@@ -47,14 +46,25 @@ def extract_methods_from_file(file_path: str) -> list[ExtractedMethod]:
     return extract_methods_from_source(source=source, file_path=file_path)
 
 
-def extract_methods_from_source(source: str, file_path: str = "<memory>") -> list[ExtractedMethod]:
+def extract_methods_from_source(
+    source: str,
+    file_path: str = "<memory>"
+) -> list[ExtractedMethod]:
+
     tree = javalang.parse.parse(source)
+    tokens = list(javalang.tokenizer.tokenize(source))
 
     lines = source.splitlines()
     methods: list[ExtractedMethod] = []
 
     for class_decl in tree.types:
-        if not isinstance(class_decl, (javalang.tree.ClassDeclaration, javalang.tree.EnumDeclaration)):
+        if not isinstance(
+            class_decl,
+            (
+                javalang.tree.ClassDeclaration,
+                javalang.tree.EnumDeclaration,
+            )
+        ):
             continue
 
         class_name = class_decl.name
@@ -63,13 +73,18 @@ def extract_methods_from_source(source: str, file_path: str = "<memory>") -> lis
             if not _is_analyzable_method(method):
                 continue
 
-            method_line = method.position.line if method.position else 1
-            line_start = _find_method_start_line(lines, method_line)
-            line_end = _find_method_end_line(lines, line_start)
-            method_body = _extract_block_from_lines(lines, line_start, line_end)
+            line_start = _find_method_start_line(lines, method)
+            line_end = _find_method_end_line(tokens, method)
 
-            javadoc_raw = _extract_javadoc_before_line(lines, line_start)
-            javadoc_info = parse_javadoc(javadoc_raw)
+            method_body = _extract_block_from_lines(
+                lines,
+                line_start,
+                line_end
+            )
+
+            javadoc_info = parse_javadoc(
+                getattr(method, "documentation", None)
+            )
 
             parameters = [
                 MethodParameter(
@@ -79,7 +94,11 @@ def extract_methods_from_source(source: str, file_path: str = "<memory>") -> lis
                 for param in method.parameters
             ]
 
-            return_type = _type_to_string(method.return_type) if method.return_type else "void"
+            return_type = (
+                _type_to_string(method.return_type)
+                if method.return_type
+                else "void"
+            )
 
             extracted = ExtractedMethod(
                 file_path=file_path,
@@ -442,7 +461,6 @@ def _build_documentation_signature(
     return " ".join(parts)
 
 
-
 def _extract_method_references(method) -> list[MethodReference]:
     references: list[MethodReference] = []
 
@@ -687,7 +705,7 @@ def parse_javadoc(raw_javadoc: str | None) -> JavadocInfo:
 
 
 # =========================================================
-# HELPERS DE VALIDACION EXISTENTES
+# HELPERS DE VALIDACION
 # =========================================================
 
 
@@ -698,52 +716,131 @@ def _is_analyzable_method(method: javalang.tree.MethodDeclaration) -> bool:
     return True
 
 
-def _find_method_start_line(lines: list[str], method_line: int) -> int:
+def _find_method_start_line(
+    lines: list[str],
+    method: javalang.tree.MethodDeclaration
+) -> int:
     """
-    Expand upward to include annotations immediately above the method signature.
+    Finds the first line of the method declaration,
+    including annotations.
     """
-    index = max(method_line - 1, 0)
 
-    while index > 0:
-        previous = lines[index - 1].strip()
+    if method.position is None:
+        raise ValueError(
+            f"Missing source position for method: {method.name}"
+        )
 
-        if previous.startswith("@"):
+    start_line = method.position.line
+
+    for annotation in method.annotations or []:
+        if annotation.position is not None:
+            start_line = min(
+                start_line,
+                annotation.position.line
+            )
+
+    # Include modifiers placed on preceding lines.
+
+    index = start_line - 2
+
+    while index >= 0:
+        previous = lines[index].strip()
+
+        if previous and all(
+            part in _METHOD_MODIFIERS
+            for part in previous.split()
+        ):
+            start_line = index + 1
             index -= 1
             continue
 
         break
 
-    return index + 1
+    return start_line
 
 
-def _find_method_end_line(lines: list[str], start_line: int) -> int:
+def _find_method_end_line(
+    tokens: list,
+    method: javalang.tree.MethodDeclaration
+) -> int:
     """
-    Finds the end of the method block by tracking braces from the method start.
+    Finds the closing brace of a Java method using
+    lexical tokens instead of raw characters.
     """
+
+    if method.position is None:
+        raise ValueError(
+            f"Missing source position for method: {method.name}"
+        )
+
+    method_position = (
+        method.position.line,
+        method.position.column,
+    )
+
     brace_count = 0
+    parenthesis_count = 0
     started = False
 
-    for idx in range(start_line - 1, len(lines)):
-        line = lines[idx]
+    for token in tokens:
+        if token.position is None:
+            continue
 
-        for char in line:
-            if char == "{":
-                brace_count += 1
+        token_position = (
+            token.position.line,
+            token.position.column,
+        )
+
+        if token_position < method_position:
+            continue
+
+        if not isinstance(
+            token,
+            javalang.tokenizer.Separator
+        ):
+            continue
+
+        value = token.value
+
+        if not started:
+            if value == "(":
+                parenthesis_count += 1
+
+            elif value == ")":
+                parenthesis_count -= 1
+
+            elif value == "{" and parenthesis_count == 0:
                 started = True
-            elif char == "}":
-                brace_count -= 1
+                brace_count = 1
 
-        if started and brace_count == 0:
-            return idx + 1
+            continue
 
-    return len(lines)
+        if value == "{":
+            brace_count += 1
+
+        elif value == "}":
+            brace_count -= 1
+
+            if brace_count == 0:
+                return token.position.line
+
+    raise ValueError(
+        f"Could not determine method end: {method.name}"
+    )
 
 
-def _extract_block_from_lines(lines: list[str], start_line: int, end_line: int) -> str:
+def _extract_block_from_lines(
+    lines: list[str],
+    start_line: int,
+    end_line: int
+) -> str:
     return "\n".join(lines[start_line - 1 : end_line])
 
 
-def _extract_javadoc_before_line(lines: list[str], start_line: int) -> str | None:
+def _extract_javadoc_before_line(
+    lines: list[str],
+    start_line: int
+) -> str | None:
     """
     Extract the Javadoc block immediately preceding the method, ignoring annotations
     and blank lines between the Javadoc and the method.
@@ -827,7 +924,10 @@ def _type_to_string(type_node: object | None) -> str:
     return f"{name}{suffix}"
 
 
-def _build_signature(method: javalang.tree.MethodDeclaration, return_type: str) -> str:
+def _build_signature(
+    method: javalang.tree.MethodDeclaration,
+    return_type: str
+) -> str:
     modifiers = sorted(method.modifiers.intersection(_METHOD_MODIFIERS))
     modifiers_part = " ".join(modifiers)
 

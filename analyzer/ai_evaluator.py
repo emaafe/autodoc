@@ -1,4 +1,3 @@
-
 from __future__ import annotations
 
 import re
@@ -43,7 +42,7 @@ def evaluate_with_ai(method: dict[str, Any]) -> dict[str, str]:
         return _uncertain(_provider_unavailable_reason)
 
     try:
-        prompt = build_prompt(method)
+        prompt = build_prompt(method, language=config["language"])
     except Exception:
         return _uncertain("No se pudo construir el prompt.")
 
